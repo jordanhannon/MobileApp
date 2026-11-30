@@ -1,8 +1,8 @@
 import type {
   Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BracketGuest, BracketMatch,
-  EventAttendee, EventInput, EventRecord, ExpoReceipt, MemberEvent, NotificationPage,
+  EventAttendee, EventIdeasBoard, EventInput, EventRecord, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
   NotificationPreferences, PushDelivery, PushPlatform,
-  PointsLedgerEntry, PointsSummary, RedemptionResult, Reward, SocialIdentityInput,
+  PointsLedgerEntry, PointsSummary, RedemptionResult, Reward, SocialIdentityInput, StaffEventIdea,
   SocialIdentityProvider, SocialIdentityResult, TournamentBracket, UserRecord, UserRole,
 } from './domain.js';
 
@@ -49,6 +49,14 @@ export interface Store {
     audience: AnnouncementAudience,
     idempotencyKey: string,
   ): Promise<{ recipients: number; alreadyApplied: boolean }>;
+  submitEventIdea(userId: string, title: string, description: string): Promise<MemberEventIdea>;
+  listEventIdeas(userId: string): Promise<EventIdeasBoard>;
+  listStaffEventIdeas(): Promise<StaffEventIdea[]>;
+  castEventIdeaVote(userId: string, ideaId: string): Promise<void>;
+  removeEventIdeaVote(userId: string, ideaId: string): Promise<void>;
+  publishEventIdea(actorId: string, ideaId: string): Promise<void>;
+  rejectEventIdea(actorId: string, ideaId: string): Promise<void>;
+  closeEventIdeaVoting(actorId: string, ideaId: string): Promise<void>;
   enqueueDueEventReminders(): Promise<void>;
   claimPushDeliveries(limit: number): Promise<PushDelivery[]>;
   markPushDeliverySubmitted(deliveryId: string, ticketId: string): Promise<void>;

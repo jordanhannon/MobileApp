@@ -14,6 +14,7 @@ const migrations = [
   ['005_tournament_brackets', '005_tournament_brackets.sql'],
   ['006_bracket_cutoffs_guests', '006_bracket_cutoffs_guests.sql'],
   ['007_notifications', '007_notifications.sql'],
+  ['008_event_ideas', '008_event_ideas.sql'],
 ] as const;
 
 try {

@@ -101,6 +101,18 @@ an EAS development build; local iOS builds require macOS.
   of a selected event occurrence from Staff → Announcements.
 - Apply the new database migration with `npm run migrate --prefix server`.
 
+## Event ideas and voting
+
+- Signed-in members, staff, and admins can submit ideas from Events → Ideas.
+  Staff and admins review submissions and can publish or reject them. Only
+  published ideas appear on the voting board.
+- Each account can cast one vote per idea and may remove or recast it while
+  voting is open. The board shows aggregate counts only; voter identities are
+  private. Staff can close voting, after which the final count remains visible.
+- Voting does not create an event automatically. Staff schedule selected ideas
+  separately through the existing event-management tools.
+- Run `npm run migrate --prefix server` to apply migration `008_event_ideas.sql`.
+
 ## Validate
 
 ```sh

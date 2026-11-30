@@ -74,6 +74,35 @@ export type EventAttendee = {
   rsvpAt: string;
 };
 
+export type EventIdeaStatus = 'pending' | 'published' | 'rejected' | 'closed';
+
+export type MemberEventIdea = {
+  id: string;
+  title: string;
+  description: string;
+  status: EventIdeaStatus;
+  submittedAt: string;
+  reviewedAt: string | null;
+  publishedAt: string | null;
+  closedAt: string | null;
+};
+
+export type BoardEventIdea = Omit<MemberEventIdea, 'status' | 'reviewedAt'> & {
+  status: 'published' | 'closed';
+  voteCount: number;
+  hasVoted: boolean;
+};
+
+export type StaffEventIdea = MemberEventIdea & {
+  submitter: { id: string; name: string; email: string };
+  voteCount: number;
+};
+
+export type EventIdeasBoard = {
+  ideas: BoardEventIdea[];
+  mySubmissions: MemberEventIdea[];
+};
+
 export type BracketEntrant = {
   entrantId: string;
   userId: string | null;

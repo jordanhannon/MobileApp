@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { createApp } from '../src/app.js';
 import type {
-  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BracketGuest,
-  EventAttendee, EventInput, EventRecord, ExpoReceipt, MemberEvent, NotificationPage,
+  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BoardEventIdea, BracketGuest,
+  EventAttendee, EventIdeasBoard, EventInput, EventRecord, EventIdeaStatus, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
   NotificationPreferences, PushDelivery, PushPlatform, TournamentBracket, PointsLedgerEntry,
   PointsSummary, RedemptionResult, Reward, SocialIdentityInput, SocialIdentityProvider,
-  SocialIdentityResult, UserRecord, UserRole,
+  SocialIdentityResult, StaffEventIdea, UserRecord, UserRole,
 } from '../src/domain.js';
 import { StoreError } from '../src/domain.js';
 import type { AppConfig } from '../src/config.js';
@@ -49,6 +49,8 @@ class MemoryStore implements Store {
   readonly notificationPreferences = new Map<string, NotificationPreferences>();
   readonly pushTokens = new Map<string, { userId: string; platform: PushPlatform }>();
   readonly announcements = new Map<string, number>();
+  readonly eventIdeas = new Map<string, MemberEventIdea & { submitterId: string }>();
+  readonly eventIdeaVotes = new Map<string, Set<string>>();
   readonly audit: Array<{ actorId: string | null; action: string; targetId: string }> = [];
   readonly events: EventRecord[] = [
     {
@@ -351,6 +353,113 @@ class MemoryStore implements Store {
     }
     this.announcements.set(idempotencyKey, recipientIds.length);
     return { recipients: recipientIds.length, alreadyApplied: false };
+  }
+
+  async submitEventIdea(userId: string, title: string, description: string): Promise<MemberEventIdea> {
+    const idea: MemberEventIdea & { submitterId: string } = {
+      id: randomUUID(),
+      title,
+      description,
+      status: 'pending',
+      submittedAt: new Date().toISOString(),
+      reviewedAt: null,
+      publishedAt: null,
+      closedAt: null,
+      submitterId: userId,
+    };
+    this.eventIdeas.set(idea.id, idea);
+    return this.toMemberEventIdea(idea);
+  }
+
+  async listEventIdeas(userId: string): Promise<EventIdeasBoard> {
+    const ideas: BoardEventIdea[] = [...this.eventIdeas.values()]
+      .filter(idea => idea.status === 'published' || idea.status === 'closed')
+      .map(idea => ({
+        ...this.toMemberEventIdea(idea),
+        status: idea.status as BoardEventIdea['status'],
+        voteCount: this.eventIdeaVotes.get(idea.id)?.size ?? 0,
+        hasVoted: this.eventIdeaVotes.get(idea.id)?.has(userId) ?? false,
+      }))
+      .sort((left, right) => Number(left.status === 'closed') - Number(right.status === 'closed') ||
+        right.voteCount - left.voteCount);
+    const mySubmissions = [...this.eventIdeas.values()]
+      .filter(idea => idea.submitterId === userId)
+      .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt))
+      .map(idea => this.toMemberEventIdea(idea));
+    return { ideas, mySubmissions };
+  }
+
+  async listStaffEventIdeas(): Promise<StaffEventIdea[]> {
+    return [...this.eventIdeas.values()]
+      .map(idea => {
+        const submitter = [...this.users.values()].find(user => user.id === idea.submitterId);
+        if (!submitter) return null;
+        return {
+          ...this.toMemberEventIdea(idea),
+          submitter: { id: submitter.id, name: submitter.name, email: submitter.email },
+          voteCount: this.eventIdeaVotes.get(idea.id)?.size ?? 0,
+        };
+      })
+      .filter((idea): idea is StaffEventIdea => idea !== null)
+      .sort((left, right) => left.submittedAt.localeCompare(right.submittedAt));
+  }
+
+  async castEventIdeaVote(userId: string, ideaId: string): Promise<void> {
+    const idea = this.eventIdeas.get(ideaId);
+    if (!idea) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    if (idea.status === 'closed') {
+      throw new StoreError('event_idea_voting_closed_conflict', 'Voting is closed for this idea.');
+    }
+    if (idea.status !== 'published') throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    const votes = this.eventIdeaVotes.get(ideaId) ?? new Set<string>();
+    votes.add(userId);
+    this.eventIdeaVotes.set(ideaId, votes);
+  }
+
+  async removeEventIdeaVote(userId: string, ideaId: string): Promise<void> {
+    const idea = this.eventIdeas.get(ideaId);
+    if (!idea) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    if (idea.status === 'closed') {
+      throw new StoreError('event_idea_voting_closed_conflict', 'Voting is closed for this idea.');
+    }
+    if (idea.status !== 'published') throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    this.eventIdeaVotes.get(ideaId)?.delete(userId);
+  }
+
+  async publishEventIdea(actorId: string, ideaId: string): Promise<void> {
+    this.reviewEventIdea(actorId, ideaId, 'publish');
+  }
+
+  async rejectEventIdea(actorId: string, ideaId: string): Promise<void> {
+    this.reviewEventIdea(actorId, ideaId, 'reject');
+  }
+
+  async closeEventIdeaVoting(actorId: string, ideaId: string): Promise<void> {
+    const idea = this.eventIdeas.get(ideaId);
+    if (!idea) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    if (idea.status !== 'published') {
+      throw new StoreError('event_idea_not_published_conflict', 'Only an open voting idea can be closed.');
+    }
+    idea.status = 'closed';
+    idea.closedAt = new Date().toISOString();
+    this.audit.push({ actorId, action: 'event_idea.close_voting', targetId: ideaId });
+  }
+
+  private reviewEventIdea(actorId: string, ideaId: string, action: 'publish' | 'reject'): void {
+    const idea = this.eventIdeas.get(ideaId);
+    if (!idea) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+    if (idea.status !== 'pending') {
+      throw new StoreError('event_idea_not_pending_conflict', 'Only pending ideas can be reviewed.');
+    }
+    idea.status = action === 'publish' ? 'published' : 'rejected';
+    idea.reviewedAt = new Date().toISOString();
+    if (action === 'publish') idea.publishedAt = idea.reviewedAt;
+    this.audit.push({ actorId, action: `event_idea.${action}`, targetId: ideaId });
+  }
+
+  private toMemberEventIdea(idea: MemberEventIdea & { submitterId?: string }): MemberEventIdea {
+    const { submitterId: _submitterId, ...memberIdea } = idea;
+    return memberIdea;
   }
 
   async enqueueDueEventReminders(): Promise<void> {}
@@ -999,6 +1108,20 @@ test('cookie session transport requires an allowed browser origin', async () => 
   assert.equal(rejected.statusCode, 403);
 });
 
+test('CORS allows DELETE requests from configured browser origins', async () => {
+  const preflight = await app.inject({
+    method: 'OPTIONS',
+    url: '/api/ideas/00000000-0000-4000-8000-000000000000/vote',
+    headers: {
+      origin: 'http://localhost:8081',
+      'access-control-request-method': 'DELETE',
+      'access-control-request-headers': 'authorization,content-type',
+    },
+  });
+  assert.equal(preflight.statusCode, 204);
+  assert.match(preflight.headers['access-control-allow-methods'] ?? '', /\bDELETE\b/);
+});
+
 test('token hashes are not the raw session token', () => {
   assert.notEqual(hashOpaqueToken('raw-session-token'), 'raw-session-token');
 });
@@ -1434,4 +1557,136 @@ test('only staff can publish idempotent event-targeted announcements', async () 
     headers: member.headers,
   });
   assert.ok(feed.json<{ items: AppNotification[] }>().items.some(item => item.type === 'announcement'));
+});
+
+test('event ideas support role-gated review and private, reversible voting', async () => {
+  const member = await createAuthenticatedUser('Ideas Member', 'ideas-member@example.com');
+  const staff = await createAuthenticatedUser('Ideas Staff', 'ideas-staff@example.com', 'staff');
+  const admin = await createAuthenticatedUser('Ideas Admin', 'ideas-admin@example.com', 'admin');
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas' })).statusCode, 401);
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: '/api/ideas',
+    headers: member.headers,
+    payload: { title: '   ', description: 'Some details' },
+  })).statusCode, 400);
+
+  async function submitIdea(headers: Record<string, string>, title: string) {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/ideas',
+      headers,
+      payload: { title, description: `${title} would bring neighbors together.` },
+    });
+    assert.equal(response.statusCode, 201);
+    return response.json<{ idea: MemberEventIdea }>().idea;
+  }
+
+  const memberIdea = await submitIdea(member.headers, 'Community garden picnic');
+  const staffIdea = await submitIdea(staff.headers, 'Neighborhood trivia night');
+  const adminIdea = await submitIdea(admin.headers, 'Seasonal cooking workshop');
+  assert.equal(memberIdea.status, 'pending');
+
+  const privateMemberBoard = await app.inject({
+    method: 'GET',
+    url: '/api/ideas',
+    headers: member.headers,
+  });
+  assert.equal(privateMemberBoard.statusCode, 200);
+  assert.deepEqual(privateMemberBoard.json<EventIdeasBoard>().ideas, []);
+  assert.equal(privateMemberBoard.json<EventIdeasBoard>().mySubmissions[0].id, memberIdea.id);
+  assert.equal((await app.inject({
+    method: 'GET',
+    url: '/api/admin/ideas',
+    headers: member.headers,
+  })).statusCode, 403);
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: `/api/admin/ideas/${memberIdea.id}/publish`,
+    headers: member.headers,
+  })).statusCode, 403);
+
+  const staffQueue = await app.inject({
+    method: 'GET',
+    url: '/api/admin/ideas',
+    headers: staff.headers,
+  });
+  assert.equal(staffQueue.statusCode, 200);
+  const staffIdeas = staffQueue.json<{ ideas: StaffEventIdea[] }>().ideas;
+  assert.equal(staffIdeas.find(idea => idea.id === adminIdea.id)?.submitter.email, admin.user.email);
+  assert.equal(staffIdeas.find(idea => idea.id === memberIdea.id)?.voteCount, 0);
+
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: `/api/admin/ideas/${memberIdea.id}/publish`,
+    headers: staff.headers,
+  })).statusCode, 200);
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: `/api/admin/ideas/${staffIdea.id}/reject`,
+    headers: admin.headers,
+  })).statusCode, 200);
+
+  const pendingVote = await app.inject({
+    method: 'POST',
+    url: `/api/ideas/${adminIdea.id}/vote`,
+    headers: member.headers,
+    payload: {},
+  });
+  assert.equal(pendingVote.statusCode, 404);
+
+  const voteRequest = {
+    method: 'POST' as const,
+    url: `/api/ideas/${memberIdea.id}/vote`,
+    payload: {},
+  };
+  assert.equal((await app.inject({ ...voteRequest, headers: member.headers })).statusCode, 200);
+  assert.equal((await app.inject({ ...voteRequest, headers: member.headers })).statusCode, 200);
+  assert.equal((await app.inject({ ...voteRequest, headers: staff.headers })).statusCode, 200);
+  assert.equal((await app.inject({ ...voteRequest, headers: admin.headers })).statusCode, 200);
+
+  let board = (await app.inject({
+    method: 'GET',
+    url: '/api/ideas',
+    headers: member.headers,
+  })).json<EventIdeasBoard>();
+  assert.equal(board.ideas[0].voteCount, 3);
+  assert.equal(board.ideas[0].hasVoted, true);
+  assert.equal(board.ideas[0].status, 'published');
+  assert.equal('submitter' in board.ideas[0], false);
+  assert.equal(JSON.stringify(board.ideas).includes(staff.user.email), false);
+  assert.equal(board.mySubmissions[0].status, 'published');
+
+  assert.equal((await app.inject({
+    method: 'DELETE',
+    url: `/api/ideas/${memberIdea.id}/vote`,
+    headers: member.headers,
+  })).statusCode, 200);
+  board = (await app.inject({
+    method: 'GET',
+    url: '/api/ideas',
+    headers: member.headers,
+  })).json<EventIdeasBoard>();
+  assert.equal(board.ideas[0].voteCount, 2);
+  assert.equal(board.ideas[0].hasVoted, false);
+
+  assert.equal((await app.inject({
+    method: 'POST',
+    url: `/api/admin/ideas/${memberIdea.id}/close-voting`,
+    headers: admin.headers,
+  })).statusCode, 200);
+  board = (await app.inject({
+    method: 'GET',
+    url: '/api/ideas',
+    headers: staff.headers,
+  })).json<EventIdeasBoard>();
+  assert.equal(board.ideas[0].status, 'closed');
+  assert.equal(board.ideas[0].voteCount, 2);
+  assert.equal((await app.inject({ ...voteRequest, headers: member.headers })).statusCode, 409);
+  assert.equal((await app.inject({
+    method: 'DELETE',
+    url: `/api/ideas/${memberIdea.id}/vote`,
+    headers: member.headers,
+  })).statusCode, 409);
 });

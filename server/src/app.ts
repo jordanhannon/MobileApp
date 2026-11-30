@@ -116,6 +116,14 @@ function uuidParameter(value: string): string {
   return value;
 }
 
+function eventIdeaIdParameter(request: FastifyRequest): string {
+  const ideaId = routeParameter(request, 'ideaId', 36);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ideaId)) {
+    throw new ApiError(400, 'invalid_request', 'Invalid idea ID.');
+  }
+  return ideaId;
+}
+
 function pagination(request: FastifyRequest): { page: number; limit: number; offset: number } {
   const query = bodyRecord(request.query);
   const parse = (key: string, fallback: number, max: number): number => {
@@ -297,7 +305,7 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
   app.register(cors, {
     origin: config.allowedOrigins,
     credentials: true,
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['content-type', 'authorization', 'x-session-transport', 'idempotency-key'],
   });
   app.register(rateLimit, { global: true, max: 120, timeWindow: '1 minute' });
@@ -611,6 +619,39 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
     return { revoked: true };
   });
 
+  app.get('/api/ideas', { preHandler: requireAccount }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    return store.listEventIdeas(request.account.id);
+  });
+
+  app.post(
+    '/api/ideas',
+    { preHandler: requireAccount, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+      const body = bodyRecord(request.body);
+      const title = stringField(body, 'title', 1, 120).trim();
+      const description = stringField(body, 'description', 1, 1000).trim();
+      if (!title || !description) {
+        throw new ApiError(400, 'invalid_request', 'Idea title and description are required.');
+      }
+      const idea = await store.submitEventIdea(request.account.id, title, description);
+      return reply.code(201).send({ idea });
+    },
+  );
+
+  app.post('/api/ideas/:ideaId/vote', { preHandler: requireAccount }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    await store.castEventIdeaVote(request.account.id, eventIdeaIdParameter(request));
+    return { voted: true };
+  });
+
+  app.delete('/api/ideas/:ideaId/vote', { preHandler: requireAccount }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    await store.removeEventIdeaVote(request.account.id, eventIdeaIdParameter(request));
+    return { voted: false };
+  });
+
   app.get('/api/rewards', { preHandler: requireAccount }, async () => ({ rewards: await store.listRewards() }));
 
   app.get('/api/events', { preHandler: requireAccount }, async request => {
@@ -832,6 +873,28 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
       idempotencyKey,
     );
     return reply.code(result.alreadyApplied ? 200 : 201).send(result);
+  });
+
+  app.get('/api/admin/ideas', { preHandler: requireRole('staff', 'admin') }, async () => ({
+    ideas: await store.listStaffEventIdeas(),
+  }));
+
+  app.post('/api/admin/ideas/:ideaId/publish', { preHandler: requireRole('staff', 'admin') }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    await store.publishEventIdea(request.account.id, eventIdeaIdParameter(request));
+    return { published: true };
+  });
+
+  app.post('/api/admin/ideas/:ideaId/reject', { preHandler: requireRole('staff', 'admin') }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    await store.rejectEventIdea(request.account.id, eventIdeaIdParameter(request));
+    return { rejected: true };
+  });
+
+  app.post('/api/admin/ideas/:ideaId/close-voting', { preHandler: requireRole('staff', 'admin') }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    await store.closeEventIdeaVoting(request.account.id, eventIdeaIdParameter(request));
+    return { closed: true };
   });
 
   app.get('/api/admin/rewards', { preHandler: requireRole('admin') }, async () => ({

@@ -20,6 +20,7 @@ import { easternDatePart, EVENT_TIME_ZONE } from './easternDateTime';
 import { ThemeProvider, useAppTheme } from './theme';
 import EventsCalendar from './EventsCalendar';
 import { NotificationSettings, NotificationsInbox } from './NotificationsCenter';
+import EventIdeas from './EventIdeas';
 import {
   fetchNotificationPreferences, fetchNotifications, markNotificationRead,
   requestPushRegistration, revokeRegisteredPushToken,
@@ -37,7 +38,7 @@ Notifications.setNotificationHandler({
 type Tab = 'Events' | 'Bracket' | 'Menu' | 'Rewards' | 'Notifications' | 'Settings' | 'Staff';
 type Category = 'All' | 'Food' | 'Drinks';
 type AuthMode = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'social_profile';
-type EventView = 'list' | 'calendar';
+type EventView = 'list' | 'calendar' | 'ideas';
 
 const tabs: { name: Tab; icon: string }[] = [
   { name: 'Events', icon: '◷' },
@@ -811,13 +812,16 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
                 <Text style={styles.featureText}>A place to belong. Explore what’s coming up at Green Fork.</Text>
               </View>
               <View style={styles.sectionHeading}>
-                <Text accessibilityRole="header" style={styles.sectionTitle}>Upcoming events</Text>
-                <Text style={styles.muted}>{upcomingEvents.length} to look forward to</Text>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>
+                  {eventView === 'ideas' ? 'Community event ideas' : 'Upcoming events'}
+                </Text>
+                {eventView !== 'ideas' && <Text style={styles.muted}>{upcomingEvents.length} to look forward to</Text>}
               </View>
               <View accessibilityRole="tablist" style={styles.filters}>
                 {([
                   ['list', 'List'],
                   ['calendar', 'Calendar'],
+                  ['ideas', 'Ideas'],
                 ] as const).map(([value, label]) => (
                   <Pressable
                     key={value}
@@ -881,6 +885,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
                     : selectedDateEvents.map(renderEventCard)}
                 </>
               )}
+              {!loadingEvents && eventView === 'ideas' && <EventIdeas />}
             </>
           )}
 

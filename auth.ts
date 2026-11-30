@@ -63,8 +63,8 @@ function apiUrl(path: string): string {
 
 async function sendRequest(path: string, options: ApiRequestOptions = {}, token: string | null = null): Promise<Response> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Session-Transport': Platform.OS === 'web' ? 'cookie' : 'native',
+    ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
     ...options.headers,
   };
   if (token) headers.Authorization = `Bearer ${token}`;

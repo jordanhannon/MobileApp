@@ -42,6 +42,39 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       pushEnabled: true,
       reminderSchedule: '24h',
     });
+    const idea = await store.submitEventIdea(
+      userId,
+      'Community garden picnic',
+      'A neighborhood meal with locally grown ingredients.',
+    );
+    assert.equal(idea.status, 'pending');
+    assert.deepEqual((await store.listEventIdeas(userId)).ideas, []);
+    assert.equal((await store.listEventIdeas(userId)).mySubmissions[0].id, idea.id);
+    await store.publishEventIdea(adminId, idea.id);
+    await Promise.all([
+      store.castEventIdeaVote(userId, idea.id),
+      store.castEventIdeaVote(userId, idea.id),
+      store.castEventIdeaVote(adminId, idea.id),
+    ]);
+    let ideasBoard = await store.listEventIdeas(userId);
+    assert.equal(ideasBoard.ideas[0].voteCount, 2);
+    assert.equal(ideasBoard.ideas[0].hasVoted, true);
+    const staffIdeas = await store.listStaffEventIdeas();
+    assert.equal(staffIdeas.find(item => item.id === idea.id)?.submitter.email, email);
+    assert.equal('voters' in staffIdeas[0], false);
+    await store.removeEventIdeaVote(userId, idea.id);
+    ideasBoard = await store.listEventIdeas(userId);
+    assert.equal(ideasBoard.ideas[0].voteCount, 1);
+    assert.equal(ideasBoard.ideas[0].hasVoted, false);
+    await store.closeEventIdeaVoting(adminId, idea.id);
+    ideasBoard = await store.listEventIdeas(userId);
+    assert.equal(ideasBoard.ideas[0].status, 'closed');
+    assert.equal(ideasBoard.ideas[0].voteCount, 1);
+    await assert.rejects(() => store.castEventIdeaVote(userId, idea.id), /Voting is closed/);
+    const rejectedIdea = await store.submitEventIdea(adminId, 'Seasonal cooking workshop', 'A practical cooking class.');
+    await store.rejectEventIdea(adminId, rejectedIdea.id);
+    assert.equal((await store.listEventIdeas(adminId)).mySubmissions[0].status, 'rejected');
+
     const expoToken = `ExponentPushToken[${randomUUID()}]`;
     await store.registerPushToken(userId, expoToken, 'ios');
     assert.equal(await store.createUser(randomUUID(), 'Duplicate', email.toUpperCase(), 'hash'), null);

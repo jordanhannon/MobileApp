@@ -1,10 +1,10 @@
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import type {
-  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BracketGuest, BracketMatch,
-  EventAttendee, EventInput, EventRecord, ExpoReceipt, MemberEvent, NotificationPage,
+  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BoardEventIdea, BracketGuest, BracketMatch,
+  EventAttendee, EventIdeaStatus, EventIdeasBoard, EventInput, EventRecord, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
   NotificationPreferences, NotificationType, PushDelivery, PushPlatform, PointsLedgerEntry,
-  PointsSummary, RedemptionResult, Reward, SocialIdentityInput, SocialIdentityResult,
+  PointsSummary, RedemptionResult, Reward, SocialIdentityInput, SocialIdentityResult, StaffEventIdea,
   TournamentBracket, UserRecord, UserRole,
 } from './domain.js';
 import { StoreError } from './domain.js';
@@ -87,6 +87,25 @@ type PreferenceRow = QueryResultRow & {
   announcements_enabled: boolean;
   push_enabled: boolean;
   reminder_schedule: NotificationPreferences['reminderSchedule'];
+};
+
+type EventIdeaRow = QueryResultRow & {
+  id: string;
+  title: string;
+  description: string;
+  status: EventIdeaStatus;
+  submitted_at: Date;
+  reviewed_at: Date | null;
+  published_at: Date | null;
+  closed_at: Date | null;
+  vote_count: string | number;
+  has_voted?: boolean;
+};
+
+type StaffEventIdeaRow = EventIdeaRow & {
+  submitter_id: string;
+  submitter_name: string;
+  submitter_email: string;
 };
 
 type NotificationCategory = 'rsvp' | 'event' | 'rewards' | 'announcements';
@@ -1013,6 +1032,235 @@ export class PostgresStore implements Store {
     } finally {
       client.release();
     }
+  }
+
+  async submitEventIdea(userId: string, title: string, description: string): Promise<MemberEventIdea> {
+    const result = await this.pool.query<EventIdeaRow>(
+      `INSERT INTO event_ideas (id, submitter_user_id, title, description)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, title, description, status, submitted_at, reviewed_at, published_at, closed_at, 0 AS vote_count`,
+      [randomUUID(), userId, title, description],
+    );
+    return this.toMemberEventIdea(result.rows[0]);
+  }
+
+  async listEventIdeas(userId: string): Promise<EventIdeasBoard> {
+    const [board, submissions] = await Promise.all([
+      this.pool.query<EventIdeaRow>(
+        `SELECT idea.id, idea.title, idea.description, idea.status, idea.submitted_at,
+                idea.reviewed_at, idea.published_at, idea.closed_at,
+                (SELECT COUNT(*)::INTEGER FROM event_idea_votes vote
+                 WHERE vote.idea_id = idea.id) AS vote_count,
+                EXISTS (
+                  SELECT 1 FROM event_idea_votes vote
+                  WHERE vote.idea_id = idea.id AND vote.user_id = $1
+                ) AS has_voted
+         FROM event_ideas idea
+         WHERE idea.status IN ('published', 'closed')
+         ORDER BY (idea.status = 'closed'), vote_count DESC, idea.published_at DESC, idea.id`,
+        [userId],
+      ),
+      this.pool.query<EventIdeaRow>(
+        `SELECT id, title, description, status, submitted_at, reviewed_at, published_at, closed_at,
+                0 AS vote_count
+         FROM event_ideas
+         WHERE submitter_user_id = $1
+         ORDER BY submitted_at DESC, id
+         LIMIT 100`,
+        [userId],
+      ),
+    ]);
+
+    return {
+      ideas: board.rows.map(row => ({
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        status: row.status as BoardEventIdea['status'],
+        submittedAt: row.submitted_at.toISOString(),
+        publishedAt: row.published_at?.toISOString() ?? null,
+        closedAt: row.closed_at?.toISOString() ?? null,
+        voteCount: Number(row.vote_count),
+        hasVoted: Boolean(row.has_voted),
+      })),
+      mySubmissions: submissions.rows.map(row => this.toMemberEventIdea(row)),
+    };
+  }
+
+  async listStaffEventIdeas(): Promise<StaffEventIdea[]> {
+    const result = await this.pool.query<StaffEventIdeaRow>(
+      `SELECT idea.id, idea.title, idea.description, idea.status, idea.submitted_at,
+              idea.reviewed_at, idea.published_at, idea.closed_at,
+              submitter.id AS submitter_id, submitter.name AS submitter_name,
+              submitter.email AS submitter_email,
+              COUNT(vote.user_id)::INTEGER AS vote_count
+       FROM event_ideas idea
+       JOIN users submitter ON submitter.id = idea.submitter_user_id
+       LEFT JOIN event_idea_votes vote ON vote.idea_id = idea.id
+       GROUP BY idea.id, submitter.id
+       ORDER BY CASE idea.status
+         WHEN 'pending' THEN 0
+         WHEN 'published' THEN 1
+         WHEN 'closed' THEN 2
+         ELSE 3
+       END, idea.submitted_at DESC, idea.id`,
+    );
+    return result.rows.map(row => ({
+      ...this.toMemberEventIdea(row),
+      submitter: {
+        id: row.submitter_id,
+        name: row.submitter_name,
+        email: row.submitter_email,
+      },
+      voteCount: Number(row.vote_count),
+    }));
+  }
+
+  async castEventIdeaVote(userId: string, ideaId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
+        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+        [ideaId],
+      );
+      if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      if (idea.rows[0].status === 'closed') {
+        throw new StoreError('event_idea_voting_closed_conflict', 'Voting is closed for this idea.');
+      }
+      if (idea.rows[0].status !== 'published') {
+        throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      }
+      await client.query(
+        `INSERT INTO event_idea_votes (idea_id, user_id)
+         VALUES ($1, $2)
+         ON CONFLICT (idea_id, user_id) DO NOTHING`,
+        [ideaId, userId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async removeEventIdeaVote(userId: string, ideaId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
+        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+        [ideaId],
+      );
+      if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      if (idea.rows[0].status === 'closed') {
+        throw new StoreError('event_idea_voting_closed_conflict', 'Voting is closed for this idea.');
+      }
+      if (idea.rows[0].status !== 'published') {
+        throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      }
+      await client.query(
+        'DELETE FROM event_idea_votes WHERE idea_id = $1 AND user_id = $2',
+        [ideaId, userId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async publishEventIdea(actorId: string, ideaId: string): Promise<void> {
+    await this.reviewEventIdea(actorId, ideaId, 'publish');
+  }
+
+  async rejectEventIdea(actorId: string, ideaId: string): Promise<void> {
+    await this.reviewEventIdea(actorId, ideaId, 'reject');
+  }
+
+  async closeEventIdeaVoting(actorId: string, ideaId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
+        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+        [ideaId],
+      );
+      if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      if (idea.rows[0].status !== 'published') {
+        throw new StoreError('event_idea_not_published_conflict', 'Only an open voting idea can be closed.');
+      }
+      await client.query(
+        `UPDATE event_ideas SET status = 'closed', closed_at = NOW(), closed_by = $2
+         WHERE id = $1`,
+        [ideaId, actorId],
+      );
+      await this.writeAudit(client, actorId, 'event_idea.close_voting', 'event_idea', ideaId, {
+        from: 'published',
+        to: 'closed',
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async reviewEventIdea(actorId: string, ideaId: string, action: 'publish' | 'reject'): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
+        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+        [ideaId],
+      );
+      if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
+      if (idea.rows[0].status !== 'pending') {
+        throw new StoreError('event_idea_not_pending_conflict', 'Only pending ideas can be reviewed.');
+      }
+      if (action === 'publish') {
+        await client.query(
+          `UPDATE event_ideas SET status = 'published', reviewed_at = NOW(), reviewed_by = $2,
+           published_at = NOW() WHERE id = $1`,
+          [ideaId, actorId],
+        );
+      } else {
+        await client.query(
+          `UPDATE event_ideas SET status = 'rejected', reviewed_at = NOW(), reviewed_by = $2
+           WHERE id = $1`,
+          [ideaId, actorId],
+        );
+      }
+      await this.writeAudit(client, actorId, `event_idea.${action}`, 'event_idea', ideaId, {
+        from: 'pending',
+        to: action === 'publish' ? 'published' : 'rejected',
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private toMemberEventIdea(row: EventIdeaRow): MemberEventIdea {
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      submittedAt: row.submitted_at.toISOString(),
+      reviewedAt: row.reviewed_at?.toISOString() ?? null,
+      publishedAt: row.published_at?.toISOString() ?? null,
+      closedAt: row.closed_at?.toISOString() ?? null,
+    };
   }
 
   async enqueueDueEventReminders(): Promise<void> {
