@@ -1577,6 +1577,14 @@ test('staff and admin routes enforce roles, return limited data, and audit privi
   const eventId = createdEvent.json<{ event: EventRecord }>().event.id;
   assert.notEqual(eventId, 'client-controlled-id');
   assert.equal(createdEvent.json<{ event: EventRecord }>().event.bracketEnabled, false);
+  const createdPoolEvent = await app.inject({
+    method: 'POST',
+    url: '/api/admin/events',
+    headers: staffAuth,
+    payload: { ...eventInput, tag: 'pool', bracketEnabled: false },
+  });
+  assert.equal(createdPoolEvent.statusCode, 201);
+  assert.equal(createdPoolEvent.json<{ event: EventRecord }>().event.bracketEnabled, true);
   const rescheduledStart = '2027-01-02T10:00:00Z';
   const updatedEvent = await app.inject({
     method: 'POST',

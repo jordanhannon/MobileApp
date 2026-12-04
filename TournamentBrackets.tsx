@@ -5,7 +5,7 @@ import {
 import { Account, ApiError } from './auth';
 import {
   addBracketGuest, fetchBracketGuests, fetchEventBracket, recordBracketWinner, removeBracketGuest,
-  type BracketGuest, type TournamentBracket,
+  type BracketGuest, type BracketMatch, type BracketPlayer, type TournamentBracket,
 } from './bracketApi';
 import { fetchEvents, type AppEvent } from './eventsApi';
 import { formatEasternDateTime } from './easternDateTime';
@@ -47,12 +47,47 @@ function isByeMatch(match: TournamentBracket['rounds'][number][number], roundInd
   return roundIndex === 0 && Boolean(match.playerOne) !== Boolean(match.playerTwo);
 }
 
-function getMatchPlacements(rounds: TournamentBracket['rounds']): {
+function createBracketPreview(bracket: TournamentBracket): TournamentBracket {
+  if (bracket.participantCount === 0) return bracket;
+  const slotCount = Math.max(2, 2 ** Math.ceil(Math.log2(bracket.participantCount)));
+  const rounds: BracketMatch[][] = [];
+  let matchesInRound = slotCount / 2;
+  let roundNumber = 1;
+  while (matchesInRound >= 1) {
+    rounds.push(Array.from({ length: matchesInRound }, (_, index) => {
+      const firstSlot = index * 2;
+      const playerOne: BracketPlayer | null = roundNumber === 1 && firstSlot < bracket.participantCount
+        ? { entrantId: `preview-${firstSlot + 1}`, userId: null, name: 'RSVP entry' }
+        : null;
+      const playerTwo: BracketPlayer | null = roundNumber === 1 && firstSlot + 1 < bracket.participantCount
+        ? { entrantId: `preview-${firstSlot + 2}`, userId: null, name: 'RSVP entry' }
+        : null;
+      return {
+        id: `preview-round-${roundNumber}-match-${index + 1}`,
+        roundNumber,
+        matchNumber: index + 1,
+        playerOne,
+        playerTwo,
+        winnerEntrantId: null,
+      };
+    }));
+    matchesInRound /= 2;
+    roundNumber += 1;
+  }
+  return { ...bracket, entrants: [], rounds, championEntrantId: null };
+}
+
+function getMatchPlacements(
+  rounds: TournamentBracket['rounds'],
+  showSingleEntrantMatches: boolean,
+): {
   placements: Map<string, MatchPlacement>;
   width: number;
   height: number;
   finalRoundIndex: number;
 } {
+  const hideByeMatch = (match: TournamentBracket['rounds'][number][number], roundIndex: number) =>
+    !showSingleEntrantMatches && isByeMatch(match, roundIndex);
   const finalRoundIndex = rounds.length - 1;
   const width = finalRoundIndex * ROUND_STRIDE + MATCH_WIDTH;
   const centers = new Map<string, number>();
@@ -68,8 +103,8 @@ function getMatchPlacements(rounds: TournamentBracket['rounds']): {
       if (parentCenter === undefined) return;
       const first = children[parentIndex * 2];
       const second = children[parentIndex * 2 + 1];
-      const firstIsVisible = !isByeMatch(first, roundIndex);
-      const secondIsVisible = !isByeMatch(second, roundIndex);
+      const firstIsVisible = !hideByeMatch(first, roundIndex);
+      const secondIsVisible = !hideByeMatch(second, roundIndex);
       if (firstIsVisible && secondIsVisible) {
         centers.set(first.id, parentCenter - childOffset);
         centers.set(second.id, parentCenter + childOffset);
@@ -202,7 +237,7 @@ function BracketMatchCard({
               numberOfLines={1}
               style={[styles.playerName, winner && styles.winnerName, player && match.winnerEntrantId && !winner && styles.loserName]}
             >
-              {player?.name ?? 'TBD'}
+              {player?.name ?? ''}
             </Text>
             {winner ? <Text style={styles.winnerMark}>✓</Text> : null}
           </>
@@ -238,12 +273,13 @@ function BracketMatchCard({
 }
 
 function BracketTree({
-  bracket, isManager, pending, onChooseWinner,
+  bracket, isManager, pending, onChooseWinner, preview = false,
 }: {
   bracket: TournamentBracket;
   isManager: boolean;
   pending: boolean;
   onChooseWinner: (matchId: string, winnerEntrantId: string) => void;
+  preview?: boolean;
 }) {
   const styles = useBracketStyles();
   if (bracket.rounds.length === 0) {
@@ -257,7 +293,9 @@ function BracketTree({
     ) : null;
   }
 
-  const { placements, width, height, finalRoundIndex } = getMatchPlacements(bracket.rounds);
+  const hideByeMatch = (match: TournamentBracket['rounds'][number][number], roundIndex: number) =>
+    !preview && isByeMatch(match, roundIndex);
+  const { placements, width, height, finalRoundIndex } = getMatchPlacements(bracket.rounds, preview);
   const finalMatch = bracket.rounds[finalRoundIndex][0];
   const finalPlacement = placements.get(finalMatch.id);
   const canvasHeight = HEADER_HEIGHT + height + (bracket.championEntrantId ? 66 : 12);
@@ -271,8 +309,8 @@ function BracketTree({
       const secondMatch = children[parentIndex * 2 + 1];
       const parentPlacement = placements.get(parent.id);
       if (!firstMatch || !secondMatch || !parentPlacement) return;
-      const firstIsBye = isByeMatch(firstMatch, roundIndex);
-      const secondIsBye = isByeMatch(secondMatch, roundIndex);
+      const firstIsBye = hideByeMatch(firstMatch, roundIndex);
+      const secondIsBye = hideByeMatch(secondMatch, roundIndex);
       if (firstIsBye && secondIsBye) return;
       if (firstIsBye || secondIsBye) {
         const child = firstIsBye ? secondMatch : firstMatch;
@@ -306,7 +344,7 @@ function BracketTree({
   if (finalRoundIndex > 0 && finalPlacement) {
     const semifinals = bracket.rounds[finalRoundIndex - 1];
     semifinals.forEach((semifinal, playerIndex) => {
-      if (isByeMatch(semifinal, finalRoundIndex - 1)) return;
+      if (hideByeMatch(semifinal, finalRoundIndex - 1)) return;
       const placement = placements.get(semifinal.id);
       if (!placement) return;
       connectors.push(
@@ -348,7 +386,7 @@ function BracketTree({
         </View>
         {bracket.rounds.flatMap((round, roundIndex) => round.map(match => {
           const placement = placements.get(match.id);
-          if (!placement || isByeMatch(match, roundIndex)) return null;
+          if (!placement || hideByeMatch(match, roundIndex)) return null;
           return (
             <View
               key={match.id}
@@ -380,7 +418,13 @@ function BracketTree({
   );
 }
 
-export default function TournamentBrackets({ account }: { account: Account }) {
+export default function TournamentBrackets({
+  account, event, onBack,
+}: {
+  account: Account;
+  event: AppEvent;
+  onBack: () => void;
+}) {
   const { colors } = useAppTheme();
   const styles = useBracketStyles();
   const [events, setEvents] = useState<AppEvent[]>([]);
@@ -393,19 +437,9 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   const [guests, setGuests] = useState<BracketGuest[]>([]);
   const [now, setNow] = useState(Date.now());
   const isManager = account.role === 'staff' || account.role === 'admin';
-  const bracketEvents = events.filter(event => event.bracketEnabled);
-  const activeEvent = bracketEvents
-    .filter(event => event.bracketStatus === 'drawn')
-    .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))[0];
-  const pendingEvent = bracketEvents
-    .filter(event => event.bracketStatus === null &&
-      Date.parse(event.occurrenceStart) < now && event.bracketParticipantCount > 0)
-    .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))[0];
-  const nextEvent = bracketEvents
-    .filter(event => event.bracketStatus !== 'completed' && Date.parse(event.occurrenceStart) >= now)
-    .sort((left, right) => left.occurrenceStart.localeCompare(right.occurrenceStart))[0];
-  const selectedEvent = activeEvent ?? pendingEvent ?? nextEvent;
-  const beforeCutoff = Boolean(selectedEvent && Date.parse(selectedEvent.occurrenceStart) > now);
+  const selectedEvent = events.find(item =>
+    item.id === event.id && item.occurrenceStart === event.occurrenceStart) ?? event;
+  const beforeCutoff = Date.parse(selectedEvent.occurrenceStart) > now;
 
   useEffect(() => {
     let active = true;
@@ -434,10 +468,6 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   }, []);
 
   useEffect(() => {
-    if (!selectedEvent) {
-      setBracket(null);
-      return;
-    }
     let active = true;
     setLoading(true);
     setError('');
@@ -462,7 +492,7 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   }, [selectedEvent?.id, selectedEvent?.occurrenceStart]);
 
   useEffect(() => {
-    if (!isManager || !selectedEvent || !beforeCutoff) {
+    if (!isManager || !beforeCutoff) {
       setGuests([]);
       return;
     }
@@ -485,7 +515,7 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   }, [isManager, selectedEvent?.id, selectedEvent?.occurrenceStart, beforeCutoff]);
 
   async function addGuest() {
-    if (!selectedEvent || guestName.trim() === '') return;
+    if (guestName.trim() === '') return;
     setPending(true);
     setError('');
     setNotice('');
@@ -503,7 +533,6 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   }
 
   async function removeGuest(guestId: string) {
-    if (!selectedEvent) return;
     setPending(true);
     setError('');
     setNotice('');
@@ -520,7 +549,6 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   }
 
   async function chooseWinner(matchId: string, winnerEntrantId: string) {
-    if (!selectedEvent) return;
     setPending(true);
     setError('');
     setNotice('');
@@ -547,24 +575,25 @@ export default function TournamentBrackets({ account }: { account: Account }) {
   return (
     <View style={styles.container}>
       <Text accessibilityRole="header" style={styles.heading}>Pool tournament</Text>
-      <Text style={styles.muted}>The bracket opens automatically when RSVPs close at the event start.</Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onBack}
+        style={({ pressed }) => [styles.backButton, pressed && styles.disabled]}
+      >
+        <Text style={styles.backButtonText}>← Back to Events</Text>
+      </Pressable>
+      <Text style={styles.muted}>
+        Preview the bracket shape now. Player positions are randomized when RSVPs close at the event start.
+      </Text>
       {loading && <ActivityIndicator color={colors.brand} />}
-      {!loading && !selectedEvent && (
-        <Text style={styles.muted}>
-          {bracketEvents.length === 0
-            ? 'No upcoming tournament is enabled yet.'
-            : 'No upcoming tournament occurrence is available.'}
-        </Text>
-      )}
-      {selectedEvent && (
-        <View style={styles.panel}>
-          <Text style={styles.subheading}>{selectedEvent.title}</Text>
-          <Text style={styles.muted}>Event time · {formatEasternDateTime(selectedEvent.occurrenceStart)}</Text>
-          <Text style={styles.muted}>RSVP cutoff · {formatEasternDateTime(selectedEvent.occurrenceStart)}</Text>
-          {error !== '' && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-          {notice !== '' && <Text style={styles.notice}>{notice}</Text>}
-          {bracket && (
-            <>
+      <View style={styles.panel}>
+        <Text style={styles.subheading}>{selectedEvent.title}</Text>
+        <Text style={styles.muted}>Event time · {formatEasternDateTime(selectedEvent.occurrenceStart)}</Text>
+        <Text style={styles.muted}>RSVP cutoff · {formatEasternDateTime(selectedEvent.occurrenceStart)}</Text>
+        {error !== '' && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {notice !== '' && <Text style={styles.notice}>{notice}</Text>}
+        {bracket && (
+          <>
               {beforeCutoff ? (
                 <Text style={styles.muted}>
                   {cutoffCountdown(bracket.cutoffAt, now)} {bracket.participantCount} participant(s) registered.
@@ -583,6 +612,9 @@ export default function TournamentBrackets({ account }: { account: Account }) {
                 <Text style={styles.muted}>
                   Results stay editable until 2:00 AM Eastern the day after the event. Choose another player to correct a result.
                 </Text>
+              )}
+              {beforeCutoff && bracket.participantCount > 0 && (
+                <Text style={styles.muted}>Names stay hidden in this preview; the actual draw is randomized at event start.</Text>
               )}
               {isManager && beforeCutoff && (
                 <View style={styles.guestPanel}>
@@ -623,16 +655,15 @@ export default function TournamentBrackets({ account }: { account: Account }) {
                 </View>
               )}
               <BracketTree
-                bracket={bracket}
+                bracket={beforeCutoff ? createBracketPreview(bracket) : bracket}
                 isManager={isManager}
                 pending={pending}
                 onChooseWinner={(matchId, winnerEntrantId) => void chooseWinner(matchId, winnerEntrantId)}
+                preview={beforeCutoff}
               />
             </>
-          )}
-        </View>
-      )}
-      {!loading && error !== '' && !selectedEvent && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        )}
+      </View>
     </View>
   );
 }
@@ -644,6 +675,8 @@ function useBracketStyles() {
     heading: { color: colors.text, fontSize: 24, fontWeight: '700' },
     subheading: { color: colors.text, fontSize: 18, fontWeight: '700' },
     muted: { color: colors.muted, fontSize: 13, lineHeight: 19 },
+    backButton: { alignSelf: 'flex-start', borderColor: colors.border, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8 },
+    backButtonText: { color: colors.text, fontSize: 14, fontWeight: '600' },
     panel: { backgroundColor: colors.surface, borderRadius: 16, gap: 12, padding: 16 },
     error: { color: colors.danger, fontSize: 14 },
     notice: { color: colors.brandAccent, fontSize: 14 },

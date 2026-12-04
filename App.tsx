@@ -45,7 +45,6 @@ type EventView = 'list' | 'calendar' | 'ideas';
 
 const tabs: { name: Tab; icon: string }[] = [
   { name: 'Events', icon: '◷' },
-  { name: 'Bracket', icon: '▦' },
   { name: 'Menu', icon: '☷' },
   { name: 'Rewards', icon: '☆' },
   { name: 'Settings', icon: '⚙' },
@@ -491,6 +490,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
   } = useAppTheme();
   const styles = useAppStyles();
   const [tab, setTab] = useState<Tab>('Events');
+  const [selectedBracketEvent, setSelectedBracketEvent] = useState<AppEvent | null>(null);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
   const [category, setCategory] = useState<Category>('All');
   const [events, setEvents] = useState<AppEvent[]>([]);
@@ -699,6 +699,17 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
     }
   }
 
+  function openTournamentBracket(event: AppEvent) {
+    setSelectedBracketEvent(event);
+    setTab('Bracket');
+    setNotice('');
+  }
+
+  function closeTournamentBracket() {
+    setSelectedBracketEvent(null);
+    setTab('Events');
+  }
+
   function renderEventCard(event: AppEvent) {
     const reserved = event.reserved;
     const startsAt = new Date(event.occurrenceStart);
@@ -742,6 +753,18 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
             {past ? 'Event has passed' : reserved ? 'You’re going · Cancel RSVP' : closed ? 'RSVPs closed' : full ? 'Event is full' : 'Count me in  →'}
           </Text>
         </Pressable>
+        {event.bracketEnabled && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${event.bracketStatus === null ? 'Preview' : 'View'} tournament bracket for ${event.title} on ${date}`}
+            onPress={() => openTournamentBracket(event)}
+            style={({ pressed }) => [styles.button, styles.secondaryButton, pressed && styles.pressed]}
+          >
+            <Text style={[styles.buttonText, styles.secondaryButtonText]}>
+              {event.bracketStatus === null ? 'Preview tournament bracket' : 'View tournament bracket'}
+            </Text>
+          </Pressable>
+        )}
       </View>
     );
   }
@@ -904,7 +927,13 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
             </>
           )}
 
-          {tab === 'Bracket' && <TournamentBrackets account={account} />}
+          {tab === 'Bracket' && selectedBracketEvent && (
+            <TournamentBrackets
+              account={account}
+              event={selectedBracketEvent}
+              onBack={closeTournamentBracket}
+            />
+          )}
           {tab === 'Notifications' && (
             <NotificationsInbox
               onNavigate={navigateToNotification}
@@ -1000,7 +1029,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
                 onPress={() => setCheckInVisible(true)}
                 style={({ pressed }) => [styles.button, pressed && styles.pressed]}
               >
-                <Text style={styles.buttonText}>Scan event check-in QR</Text>
+                <Text style={styles.buttonText}>Scan event check-in QR code</Text>
               </Pressable>
               <Text accessibilityRole="header" style={styles.sectionTitle}>Pick your next perk</Text>
               {loadingRewards && <ActivityIndicator color={colors.brand} />}

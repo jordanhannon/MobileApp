@@ -548,7 +548,15 @@ export default function StaffDashboard({ account }: { account: Account }) {
               The start time and recurrence can be changed before participants register. Once RSVPs or bracket guests exist, archive the series and create a replacement to reschedule it.
             </Text>
             <Field label="Description" value={eventDraft.description} multiline onChangeText={description => setEventDraft(current => ({ ...current, description }))} />
-            <Field label="Tag" value={eventDraft.tag} onChangeText={tag => setEventDraft(current => ({ ...current, tag }))} />
+            <Field
+              label="Tag"
+              value={eventDraft.tag}
+              onChangeText={tag => setEventDraft(current => ({
+                ...current,
+                tag,
+                bracketEnabled: tag.trim().toUpperCase() === 'POOL' || current.bracketEnabled,
+              }))}
+            />
             <Field label="Capacity (blank for unlimited)" value={eventDraft.capacity} keyboardType="numeric" onChangeText={capacity => setEventDraft(current => ({ ...current, capacity }))} />
             <Field label="Points for verified check-in" value={eventDraft.attendancePoints} keyboardType="numeric" onChangeText={attendancePoints => setEventDraft(current => ({ ...current, attendancePoints }))} />
             <View style={styles.field}>
@@ -583,11 +591,15 @@ export default function StaffDashboard({ account }: { account: Account }) {
                 </>
               )}
             </View>
-            <ActionButton
-              label={`Tournament bracket ${eventDraft.bracketEnabled ? 'enabled' : 'disabled'} · Toggle`}
-              selected={eventDraft.bracketEnabled}
-              onPress={() => setEventDraft(current => ({ ...current, bracketEnabled: !current.bracketEnabled }))}
-            />
+            {eventDraft.tag.trim().toUpperCase() === 'POOL' ? (
+              <Text style={styles.muted}>Pool-tagged events always include a tournament bracket.</Text>
+            ) : (
+              <ActionButton
+                label={`Tournament bracket ${eventDraft.bracketEnabled ? 'enabled' : 'disabled'} · Toggle`}
+                selected={eventDraft.bracketEnabled}
+                onPress={() => setEventDraft(current => ({ ...current, bracketEnabled: !current.bracketEnabled }))}
+              />
+            )}
             {eventDraft.bracketEnabled ? (
               <Text style={styles.muted}>
                 RSVPs and guest entries close automatically at each occurrence’s start. The RSVP toggle does not apply to bracket events.

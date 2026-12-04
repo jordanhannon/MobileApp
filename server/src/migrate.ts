@@ -18,6 +18,7 @@ const migrations = [
   ['009_kava_grove_branding', '009_kava_grove_branding.sql'],
   ['010_event_checkins_badges', '010_event_checkins_badges.sql'],
   ['011_continuous_engagement_badges', '011_continuous_engagement_badges.sql'],
+  ['012_pool_event_brackets', '012_pool_event_brackets.sql'],
 ] as const;
 
 try {

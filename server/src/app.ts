@@ -198,16 +198,17 @@ function eventInput(body: Record<string, unknown>, id: string): EventInput {
     recurrenceUntil < dateInEasternTime(startsAt)) {
     throw new ApiError(400, 'invalid_request', 'The recurrence end date must be on or after the event date.');
   }
+  const tag = stringField(body, 'tag', 1, 60).trim();
   return {
     id,
     title: stringField(body, 'title', 1, 120).trim(),
     startsAt: startsAt.toISOString(),
     description: stringField(body, 'description', 1, 2000).trim(),
-    tag: stringField(body, 'tag', 1, 60).trim(),
+    tag,
     capacity,
     attendancePoints,
     rsvpOpen: body.rsvpOpen,
-    bracketEnabled: body.bracketEnabled === true,
+    bracketEnabled: tag.toUpperCase() === 'POOL' || body.bracketEnabled === true,
     recurrence,
     recurrenceUntil,
   };
