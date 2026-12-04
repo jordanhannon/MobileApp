@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { createApp } from '../src/app.js';
 import type {
-  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BoardEventIdea, BracketGuest,
+  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BadgeAward, BadgeProgress, BoardEventIdea, BracketGuest,
+  EventCheckInCode, EventCheckInResult,
   EventAttendee, EventIdeasBoard, EventInput, EventRecord, EventIdeaStatus, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
   NotificationPreferences, PushDelivery, PushPlatform, TournamentBracket, PointsLedgerEntry,
   PointsSummary, RedemptionResult, Reward, SocialIdentityInput, SocialIdentityProvider,
@@ -33,6 +34,23 @@ type MemorySession = {
   refreshExpiresAt: Date;
 };
 
+type MemoryCheckInCode = EventCheckInCode & { revoked: boolean };
+type MemoryCheckIn = {
+  eventId: string;
+  occurrenceStart: string;
+  userId: string;
+  pointsAwarded: number;
+  checkedInAt: string;
+};
+
+const memoryBadges = [
+  { id: 'first-event', name: 'First Gathering', description: 'Check in at your first Kava Grove event.', icon: '🌱', target: 1 },
+  { id: 'regular-5', name: 'House Regular', description: 'Check in at five Kava Grove events.', icon: '🥥', target: 5 },
+  { id: 'regular-10', name: 'Community Pillar', description: 'Check in at ten Kava Grove events.', icon: '✨', target: 10 },
+  { id: 'event-explorer', name: 'Event Explorer', description: 'Attend events across three different event types.', icon: '🌺', target: 3 },
+  { id: 'community-voice', name: 'Community Voice', description: 'Have an event idea published for community voting.', icon: '💡', target: 1 },
+] as const;
+
 class MemoryStore implements Store {
   readonly users = new Map<string, UserRecord>();
   readonly socialNonces = new Map<string, { expiresAt: Date; consumed: boolean }>();
@@ -41,6 +59,9 @@ class MemoryStore implements Store {
   readonly emailTokens = new Map<string, EmailToken>();
   readonly sessions = new Map<string, MemorySession>();
   readonly balances = new Map<string, number>();
+  readonly eventCheckInCodes = new Map<string, MemoryCheckInCode>();
+  readonly eventCheckIns = new Map<string, MemoryCheckIn>();
+  readonly userBadges = new Map<string, Map<string, string>>();
   readonly redemptions = new Map<string, Extract<RedemptionResult, { kind: 'redeemed' }>>();
   readonly rsvps = new Map<string, Set<string>>();
   readonly guests = new Map<string, BracketGuest[]>();
@@ -60,6 +81,7 @@ class MemoryStore implements Store {
       description: 'Meet our seasonal favorites with a tasting made for our members.',
       tag: 'MEMBER EXCLUSIVE',
       capacity: null,
+      attendancePoints: 10,
       rsvpOpen: true,
       bracketEnabled: true,
       recurrence: 'none',
@@ -69,15 +91,15 @@ class MemoryStore implements Store {
   ];
   readonly adminRewards = new Map<string, AdminReward>(
     [
-      { id: 'coffee', name: 'A coffee on us', pointsCost: 100, icon: '☕', active: true },
-      { id: 'pastry', name: 'Your favorite pastry', pointsCost: 150, icon: '🥐', active: true },
-      { id: 'lunch', name: 'Lunch, with love', pointsCost: 250, icon: '🥗', active: true },
+      { id: 'coffee', name: 'Noble Kava Shell', pointsCost: 100, icon: '🥥', active: true },
+      { id: 'pastry', name: 'Kava Flight', pointsCost: 150, icon: '🥥', active: true },
+      { id: 'lunch', name: 'Kava & Bites Pairing', pointsCost: 250, icon: '🍌', active: true },
     ].map(reward => [reward.id, reward]),
   );
   readonly rewards: Reward[] = [
-    { id: 'coffee', name: 'A coffee on us', pointsCost: 100, icon: '☕' },
-    { id: 'pastry', name: 'Your favorite pastry', pointsCost: 150, icon: '🥐' },
-    { id: 'lunch', name: 'Lunch, with love', pointsCost: 250, icon: '🥗' },
+    { id: 'coffee', name: 'Noble Kava Shell', pointsCost: 100, icon: '🥥' },
+    { id: 'pastry', name: 'Kava Flight', pointsCost: 150, icon: '🥥' },
+    { id: 'lunch', name: 'Kava & Bites Pairing', pointsCost: 250, icon: '🍌' },
   ];
 
   async createUser(id: string, name: string, email: string, passwordHash: string): Promise<UserRecord | null> {
@@ -453,7 +475,10 @@ class MemoryStore implements Store {
     }
     idea.status = action === 'publish' ? 'published' : 'rejected';
     idea.reviewedAt = new Date().toISOString();
-    if (action === 'publish') idea.publishedAt = idea.reviewedAt;
+    if (action === 'publish') {
+      idea.publishedAt = idea.reviewedAt;
+      this.awardBadge(idea.submitterId, 'community-voice');
+    }
     this.audit.push({ actorId, action: `event_idea.${action}`, targetId: ideaId });
   }
 
@@ -491,6 +516,124 @@ class MemoryStore implements Store {
   async listEventsForMonth(userId: string, monthStart: string): Promise<MemberEvent[]> {
     const month = monthStart.slice(0, 7);
     return (await this.listEvents(userId)).filter(event => event.occurrenceStart.slice(0, 7) === month);
+  }
+
+  async createEventCheckInCode(
+    actorId: string,
+    eventId: string,
+    occurrenceStart: string,
+  ): Promise<EventCheckInCode> {
+    const event = this.events.find(item => item.id === eventId && item.active);
+    if (!event) throw new StoreError('event_not_found', 'Event not found.');
+    if (event.recurrence === 'none' && Date.parse(event.startsAt) !== Date.parse(occurrenceStart)) {
+      throw new StoreError('event_occurrence_not_found', 'The requested occurrence is not part of this event.');
+    }
+    const start = Date.parse(occurrenceStart);
+    if (start < Date.now() - 6 * 60 * 60 * 1000 || start > Date.now() + 30 * 60 * 1000) {
+      throw new StoreError('event_checkin_window_conflict', 'Check-in QR codes are not available yet.');
+    }
+    for (const code of this.eventCheckInCodes.values()) {
+      if (code.eventId === eventId && code.occurrenceStart === occurrenceStart) code.revoked = true;
+    }
+    const code: MemoryCheckInCode = {
+      token: `${randomUUID()}${randomUUID()}`,
+      eventId,
+      eventTitle: event.title,
+      occurrenceStart,
+      attendancePoints: event.attendancePoints,
+      expiresAt: new Date(Date.now() + 2 * 60 * 1000).toISOString(),
+      revoked: false,
+    };
+    this.eventCheckInCodes.set(code.token, code);
+    this.audit.push({ actorId, action: 'event.checkin_code.issue', targetId: eventId });
+    return code;
+  }
+
+  async checkInEvent(userId: string, token: string): Promise<EventCheckInResult> {
+    const code = this.eventCheckInCodes.get(token);
+    if (!code || code.revoked || Date.parse(code.expiresAt) <= Date.now()) {
+      throw new StoreError('event_checkin_code_invalid', 'This check-in code has expired or is no longer active.');
+    }
+    const start = Date.parse(code.occurrenceStart);
+    if (start < Date.now() - 6 * 60 * 60 * 1000 || start > Date.now() + 30 * 60 * 1000) {
+      throw new StoreError('event_checkin_code_invalid', 'This check-in code is outside the event check-in window.');
+    }
+    const key = `${code.eventId}:${code.occurrenceStart}:${userId}`;
+    const existing = this.eventCheckIns.get(key);
+    if (existing) {
+      return {
+        eventTitle: code.eventTitle,
+        occurrenceStart: code.occurrenceStart,
+        attendancePoints: 0,
+        balance: this.balances.get(userId) ?? 0,
+        alreadyApplied: true,
+        badgesAwarded: [],
+      };
+    }
+    this.eventCheckIns.set(key, {
+      eventId: code.eventId,
+      occurrenceStart: code.occurrenceStart,
+      userId,
+      pointsAwarded: code.attendancePoints,
+      checkedInAt: new Date().toISOString(),
+    });
+    this.balances.set(userId, (this.balances.get(userId) ?? 0) + code.attendancePoints);
+    return {
+      eventTitle: code.eventTitle,
+      occurrenceStart: code.occurrenceStart,
+      attendancePoints: code.attendancePoints,
+      balance: this.balances.get(userId) ?? 0,
+      alreadyApplied: false,
+      badgesAwarded: this.awardCheckInBadges(userId),
+    };
+  }
+
+  async listUserBadges(userId: string): Promise<BadgeProgress[]> {
+    const checkIns = [...this.eventCheckIns.values()].filter(item => item.userId === userId);
+    const eventTypes = new Set(checkIns.map(item =>
+      this.events.find(event => event.id === item.eventId)?.tag.toLowerCase()).filter(Boolean));
+    const publishedIdeas = [...this.eventIdeas.values()]
+      .filter(idea => idea.submitterId === userId && idea.status === 'published').length;
+    const earned = this.userBadges.get(userId);
+    return memoryBadges.map(badge => ({
+      ...badge,
+      progress: Math.min(
+        badge.id === 'first-event' ? checkIns.length
+          : badge.id === 'regular-5' || badge.id === 'regular-10' ? checkIns.length
+            : badge.id === 'event-explorer' ? eventTypes.size
+              : badge.id === 'community-voice' ? publishedIdeas
+                : 0,
+        badge.target,
+      ),
+      earnedAt: earned?.get(badge.id) ?? null,
+    }));
+  }
+
+  private awardBadge(userId: string, badgeId: string): boolean {
+    const earned = this.userBadges.get(userId) ?? new Map<string, string>();
+    if (earned.has(badgeId)) return false;
+    earned.set(badgeId, new Date().toISOString());
+    this.userBadges.set(userId, earned);
+    return true;
+  }
+
+  private awardCheckInBadges(userId: string): BadgeAward[] {
+    const checkIns = [...this.eventCheckIns.values()].filter(item => item.userId === userId);
+    const eventTypes = new Set(checkIns.map(item =>
+      this.events.find(event => event.id === item.eventId)?.tag.toLowerCase()).filter(Boolean));
+    const candidates = [
+      ...(checkIns.length >= 1 ? ['first-event'] : []),
+      ...(checkIns.length >= 5 ? ['regular-5'] : []),
+      ...(checkIns.length >= 10 ? ['regular-10'] : []),
+      ...(eventTypes.size >= 3 ? ['event-explorer'] : []),
+    ];
+    return candidates
+      .filter(id => this.awardBadge(userId, id))
+      .map(id => {
+        const badge = memoryBadges.find(item => item.id === id);
+        if (!badge) throw new Error(`Unknown badge ${id}.`);
+        return { id: badge.id, name: badge.name, icon: badge.icon };
+      });
   }
 
   async rsvpToEvent(userId: string, eventId: string, occurrenceStart: string): Promise<'rsvped' | 'already_rsvped'> {
@@ -1627,6 +1770,13 @@ test('event ideas support role-gated review and private, reversible voting', asy
     url: `/api/admin/ideas/${staffIdea.id}/reject`,
     headers: admin.headers,
   })).statusCode, 200);
+  const memberBadges = await app.inject({
+    method: 'GET',
+    url: '/api/me/badges',
+    headers: member.headers,
+  });
+  assert.ok(memberBadges.json<{ badges: BadgeProgress[] }>().badges
+    .find(badge => badge.id === 'community-voice')?.earnedAt);
 
   const pendingVote = await app.inject({
     method: 'POST',
@@ -1689,4 +1839,95 @@ test('event ideas support role-gated review and private, reversible voting', asy
     url: `/api/ideas/${memberIdea.id}/vote`,
     headers: member.headers,
   })).statusCode, 409);
+});
+
+test('event check-ins enforce staff issuance, award points once, and unlock badges', async () => {
+  const member = await createAuthenticatedUser('Check-in Member', `checkin-member-${randomUUID()}@example.com`);
+  const staff = await createAuthenticatedUser('Check-in Staff', `checkin-staff-${randomUUID()}@example.com`, 'staff');
+  const event: EventRecord = {
+    ...store.events[0],
+    id: `checkin-${randomUUID()}`,
+    title: 'Community kava tasting',
+    startsAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    attendancePoints: 25,
+    tag: 'TASTING',
+  };
+  store.events.push(event);
+  const occurrenceStart = event.startsAt;
+  const issueRequest = {
+    method: 'POST' as const,
+    url: `/api/admin/events/${event.id}/check-in-code`,
+    payload: { occurrenceStart },
+  };
+
+  try {
+    assert.equal((await app.inject({
+      method: 'POST',
+      url: issueRequest.url,
+      headers: member.headers,
+      payload: issueRequest.payload,
+    })).statusCode, 403);
+
+    const issued = await app.inject({ ...issueRequest, headers: staff.headers });
+    assert.equal(issued.statusCode, 200);
+    const firstCode = issued.json<{ code: EventCheckInCode }>().code;
+    assert.equal(firstCode.attendancePoints, 25);
+    assert.equal(Date.parse(firstCode.expiresAt) > Date.now(), true);
+
+    const firstCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/events/check-in',
+      headers: member.headers,
+      payload: { token: firstCode.token },
+    });
+    assert.equal(firstCheckIn.statusCode, 201);
+    const firstResult = firstCheckIn.json<EventCheckInResult>();
+    assert.equal(firstResult.attendancePoints, 25);
+    assert.equal(firstResult.balance, 25);
+    assert.equal(firstResult.alreadyApplied, false);
+    assert.deepEqual(firstResult.badgesAwarded.map(badge => badge.id), ['first-event']);
+
+    const refreshed = await app.inject({ ...issueRequest, headers: staff.headers });
+    assert.equal(refreshed.statusCode, 200);
+    const refreshedCode = refreshed.json<{ code: EventCheckInCode }>().code;
+    const revokedCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/events/check-in',
+      headers: member.headers,
+      payload: { token: firstCode.token },
+    });
+    assert.equal(revokedCheckIn.statusCode, 400);
+
+    const duplicateCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/events/check-in',
+      headers: member.headers,
+      payload: { token: refreshedCode.token },
+    });
+    assert.equal(duplicateCheckIn.statusCode, 200);
+    assert.equal(duplicateCheckIn.json<EventCheckInResult>().alreadyApplied, true);
+    assert.equal(duplicateCheckIn.json<EventCheckInResult>().balance, 25);
+
+    const badges = await app.inject({
+      method: 'GET',
+      url: '/api/me/badges',
+      headers: member.headers,
+    });
+    assert.equal(badges.statusCode, 200);
+    assert.ok(badges.json<{ badges: BadgeProgress[] }>().badges
+      .find(badge => badge.id === 'first-event')?.earnedAt);
+
+    const storedCode = store.eventCheckInCodes.get(refreshedCode.token);
+    assert.ok(storedCode);
+    storedCode.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    const expiredCheckIn = await app.inject({
+      method: 'POST',
+      url: '/api/events/check-in',
+      headers: member.headers,
+      payload: { token: refreshedCode.token },
+    });
+    assert.equal(expiredCheckIn.statusCode, 400);
+  } finally {
+    store.events.splice(store.events.indexOf(event), 1);
+  }
 });

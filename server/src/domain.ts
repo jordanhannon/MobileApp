@@ -51,6 +51,7 @@ export type EventRecord = {
   description: string;
   tag: string;
   capacity: number | null;
+  attendancePoints: number;
   rsvpOpen: boolean;
   bracketEnabled: boolean;
   recurrence: 'none' | 'weekly' | 'monthly';
@@ -67,6 +68,40 @@ export type MemberEvent = EventRecord & {
 };
 
 export type EventInput = Omit<EventRecord, 'active'>;
+
+export type EventCheckInCode = {
+  token: string;
+  eventId: string;
+  eventTitle: string;
+  occurrenceStart: string;
+  attendancePoints: number;
+  expiresAt: string;
+};
+
+export type EventCheckInResult = {
+  eventTitle: string;
+  occurrenceStart: string;
+  attendancePoints: number;
+  balance: number;
+  alreadyApplied: boolean;
+  badgesAwarded: BadgeAward[];
+};
+
+export type BadgeAward = {
+  id: string;
+  name: string;
+  icon: string;
+};
+
+export type BadgeProgress = {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  target: number;
+  progress: number;
+  earnedAt: string | null;
+};
 
 export type EventAttendee = {
   userId: string;

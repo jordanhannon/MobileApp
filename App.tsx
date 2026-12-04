@@ -14,6 +14,9 @@ import {
 import { beginAppleSignIn, beginGoogleSignIn } from './socialSignIn';
 import { fetchRewards, redeemReward as submitRewardRedemption, Reward } from './rewardsApi';
 import StaffDashboard from './StaffDashboard';
+import EventCheckInScanner from './EventCheckInScanner';
+import MemberBadges from './MemberBadges';
+import type { EventCheckInResult } from './checkInApi';
 import TournamentBrackets from './TournamentBrackets';
 import { cancelEventRsvp, fetchEvents, fetchEventsForMonth, rsvpToEvent, type AppEvent } from './eventsApi';
 import { easternDatePart, EVENT_TIME_ZONE } from './easternDateTime';
@@ -36,7 +39,7 @@ Notifications.setNotificationHandler({
 });
 
 type Tab = 'Events' | 'Bracket' | 'Menu' | 'Rewards' | 'Notifications' | 'Settings' | 'Staff';
-type Category = 'All' | 'Food' | 'Drinks';
+type Category = 'All' | 'Kava' | 'Tea' | 'Bites';
 type AuthMode = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'social_profile';
 type EventView = 'list' | 'calendar' | 'ideas';
 
@@ -48,12 +51,13 @@ const tabs: { name: Tab; icon: string }[] = [
   { name: 'Settings', icon: '⚙' },
 ];
 const menu = [
-  { id: 'bowl', name: 'Harvest bowl', description: 'Roasted vegetables, quinoa, greens & lemon tahini.', price: '$12.50', category: 'Food', icon: '🥗' },
-  { id: 'toast', name: 'Avocado toast', description: 'Sourdough, smashed avocado & a little chili crunch.', price: '$8.50', category: 'Food', icon: '🥑' },
-  { id: 'croissant', name: 'Butter croissant', description: 'Flaky, golden layers. Baked fresh every morning.', price: '$4.00', category: 'Food', icon: '🥐' },
-  { id: 'latte', name: 'House latte', description: 'Our signature espresso with your choice of milk.', price: '$5.00', category: 'Drinks', icon: '☕' },
-  { id: 'matcha', name: 'Iced matcha', description: 'Smooth matcha, oat milk & a touch of vanilla.', price: '$5.50', category: 'Drinks', icon: '🍵' },
-  { id: 'lemonade', name: 'Fresh lemonade', description: 'Fresh-squeezed lemons. A sunny little pick-me-up.', price: '$4.50', category: 'Drinks', icon: '🍋' },
+  { id: 'noble-shell', name: 'Noble Kava Shell', description: 'A traditional water-prepared kava with an earthy, mellow profile.', price: '$8.00', category: 'Kava', icon: '🥥' },
+  { id: 'kava-flight', name: 'Kava Flight', description: 'Three small pours to explore a range of kava preparations.', price: '$15.00', category: 'Kava', icon: '🥥' },
+  { id: 'coconut-kava', name: 'Coconut Kava Cooler', description: 'Chilled kava with coconut water, lime, and fresh ginger.', price: '$9.00', category: 'Kava', icon: '🥥' },
+  { id: 'hibiscus-tea', name: 'Hibiscus Ginger Cooler', description: 'Bright hibiscus, fresh ginger, and lime. Kava-free.', price: '$6.00', category: 'Tea', icon: '🌺' },
+  { id: 'island-tea', name: 'Island Mint Tea', description: 'A refreshing herbal tea served hot or over ice.', price: '$5.00', category: 'Tea', icon: '🍃' },
+  { id: 'taro-chips', name: 'Taro & Plantain Chips', description: 'Crisp island-style chips with a house dipping sauce.', price: '$7.00', category: 'Bites', icon: '🍌' },
+  { id: 'cassava-bites', name: 'Coconut Cassava Bites', description: 'Warm cassava bites with coconut and a hint of cinnamon.', price: '$8.00', category: 'Bites', icon: '🥥' },
 ];
 export default function App() {
   return <SafeAreaProvider><ThemeProvider><LoyaltyApp /></ThemeProvider></SafeAreaProvider>;
@@ -82,7 +86,7 @@ function LoyaltyApp() {
   }, []);
 
   if (loading) {
-    return <LoadingScreen message="Connecting to Green Fork..." />;
+    return <LoadingScreen message="Connecting to Kava Grove..." />;
   }
 
   if (startupError !== '') {
@@ -291,13 +295,13 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (account: Account) =
         <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
           <View style={styles.authShell}>
             <View style={styles.brand}>
-              <View style={styles.logo}><Text style={styles.logoText}>g.</Text></View>
+              <View style={styles.logo}><Text style={styles.logoText}>k.</Text></View>
               <View>
-                <Text style={styles.brandName}>green fork</Text>
-                <Text style={styles.brandCaption}>GOOD FOOD. LITTLE PERKS.</Text>
+                <Text style={styles.brandName}>kava grove</Text>
+                <Text style={styles.brandCaption}>KAVA · CONNECTION · COMMUNITY</Text>
               </View>
             </View>
-            <Text style={styles.authEyebrow}>YOUR NEIGHBORHOOD, REWARDED</Text>
+            <Text style={styles.authEyebrow}>YOUR KAVA BAR, YOUR COMMUNITY</Text>
             <Text accessibilityRole="header" style={styles.authTitle}>
               {mode === 'login' ? 'Welcome back.'
                 : mode === 'signup' ? 'Make yourself at home.'
@@ -307,8 +311,8 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (account: Account) =
                         : 'Finish your profile.'}
             </Text>
             <Text style={styles.authSubtitle}>
-              {mode === 'login' ? 'Sign in to pick up where the good stuff begins.'
-                : mode === 'signup' ? 'Create an account to join the Green Fork community.'
+              {mode === 'login' ? 'Welcome back to Kava Grove. Your shell is waiting.'
+                : mode === 'signup' ? 'Create an account and join the Kava Grove community.'
                   : mode === 'verify' ? 'Enter the verification code sent to your email address.'
                     : mode === 'forgot' ? 'We’ll email you a code if the account is eligible for a reset.'
                       : mode === 'reset' ? 'Enter the code from your email and choose a new password.'
@@ -443,7 +447,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (account: Account) =
                     <Text style={styles.authSwitchText}>Need a verification code?</Text>
                   </Pressable>
                   <Pressable accessibilityRole="button" disabled={pending} onPress={() => changeMode('signup')} style={styles.authSwitch}>
-                    <Text style={styles.authSwitchText}>New to Green Fork? Create an account</Text>
+                    <Text style={styles.authSwitchText}>New to Kava Grove? Create an account</Text>
                   </Pressable>
                 </>
               )}
@@ -473,7 +477,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (account: Account) =
                 </Pressable>
               )}
             </View>
-            <Text style={styles.authFootnote}>Sign-in and reward balances are managed securely by Green Fork.</Text>
+            <Text style={styles.authFootnote}>Your account and rewards are managed securely by Kava Grove.</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -508,11 +512,22 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
   const [notice, setNotice] = useState('');
   const [redeeming, setRedeeming] = useState(false);
   const [redemptionRequest, setRedemptionRequest] = useState<{ rewardId: string; key: string } | null>(null);
+  const [checkInVisible, setCheckInVisible] = useState(false);
+  const [badgeRefreshKey, setBadgeRefreshKey] = useState(0);
   const sortedEvents = useMemo(
     () => [...events].sort((a, b) => Date.parse(a.occurrenceStart) - Date.parse(b.occurrenceStart)),
     [events],
   );
-  const upcomingEvents = sortedEvents.filter(event => Date.parse(event.occurrenceStart) >= Date.now());
+  const upcomingEvents = useMemo(() => {
+    const shownRecurringSeries = new Set<string>();
+    return sortedEvents.filter(event => {
+      if (Date.parse(event.occurrenceStart) < Date.now()) return false;
+      if (event.recurrence === 'none') return true;
+      if (shownRecurringSeries.has(event.id)) return false;
+      shownRecurringSeries.add(event.id);
+      return true;
+    });
+  }, [sortedEvents]);
   const pageCount = Math.ceil(upcomingEvents.length / 5);
   const activeEventPage = Math.min(eventPage, Math.max(pageCount - 1, 0));
   const pageEvents = upcomingEvents.slice(activeEventPage * 5, activeEventPage * 5 + 5);
@@ -741,10 +756,10 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
       <View style={styles.shell}>
         <View style={styles.header}>
           <View style={styles.brand}>
-            <View style={styles.logo}><Text style={styles.logoText}>g.</Text></View>
+            <View style={styles.logo}><Text style={styles.logoText}>k.</Text></View>
             <View>
-              <Text style={styles.brandName}>green fork</Text>
-              <Text style={styles.brandCaption}>GOOD FOOD. LITTLE PERKS.</Text>
+              <Text style={styles.brandName}>kava grove</Text>
+              <Text style={styles.brandCaption}>KAVA · CONNECTION · COMMUNITY</Text>
             </View>
           </View>
           <View style={styles.memberActions}>
@@ -776,21 +791,21 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
           </View>
         </View>
         <ScrollView key={tab} contentContainerStyle={styles.content}>
-          <Text style={styles.eyebrow}>YOUR NEIGHBORHOOD, REWARDED</Text>
+          <Text style={styles.eyebrow}>KAVA · COMMUNITY · GOOD COMPANY</Text>
           <Text accessibilityRole="header" style={styles.title}>
-            {tab === 'Events' ? 'Good things are happening.'
+            {tab === 'Events' ? 'Good company is on the calendar.'
               : tab === 'Bracket' ? 'Let the games begin.'
-                : tab === 'Menu' ? 'Fresh favorites, made for you.'
-                  : tab === 'Rewards' ? 'A little thank you, from us.'
-                    : tab === 'Notifications' ? 'A little update for you.'
+                : tab === 'Menu' ? 'Find your next pour.'
+                  : tab === 'Rewards' ? 'Your next shell is closer.'
+                    : tab === 'Notifications' ? 'A little Kava Grove update.'
                     : tab === 'Settings' ? 'Your settings.' : 'Staff workspace.'}
           </Text>
           <Text style={styles.subtitle}>
-            {tab === 'Events' ? 'Pull up a chair. There’s always something to look forward to.'
+            {tab === 'Events' ? 'Gather for kava tastings, game nights, and easy conversation.'
               : tab === 'Bracket' ? 'Weekly pool tournament brackets, linked to event RSVPs.'
-                : tab === 'Menu' ? 'Simple ingredients. Thoughtful flavors. Find your next favorite.'
-                  : tab === 'Rewards' ? 'Every visit brings you closer to something delicious.'
-                    : tab === 'Notifications' ? 'RSVPs, event changes, rewards, and announcements in one place.'
+                : tab === 'Menu' ? 'Explore kava, refreshing teas, and island-inspired bites.'
+                  : tab === 'Rewards' ? 'Every visit brings you closer to your next shell.'
+                    : tab === 'Notifications' ? 'Kava Grove news, event updates, and rewards in one place.'
                       : tab === 'Settings' ? 'Manage your account and app preferences.'
                       : 'Member support, event operations, and program reporting.'}
           </Text>
@@ -808,8 +823,8 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
             <>
               <View style={styles.feature}>
                 <Text style={styles.featureIcon} accessible={false}>✦</Text>
-                <Text style={styles.featureTitle}>More than a place to eat.</Text>
-                <Text style={styles.featureText}>A place to belong. Explore what’s coming up at Green Fork.</Text>
+                <Text style={styles.featureTitle}>Slow down. Share a shell.</Text>
+                <Text style={styles.featureText}>A neighborhood kava bar for thoughtful pours, easy conversation, and community.</Text>
               </View>
               <View style={styles.sectionHeading}>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>
@@ -900,7 +915,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
           {tab === 'Menu' && (
             <>
               <View style={styles.filters}>
-                {(['All', 'Food', 'Drinks'] as Category[]).map(item => (
+                {(['All', 'Kava', 'Tea', 'Bites'] as Category[]).map(item => (
                   <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: item === category }}
                     onPress={() => setCategory(item)} style={[styles.filter, item === category && styles.activeFilter]}>
                     <Text style={[styles.filterText, item === category && styles.activeFilterText]}>{item}</Text>
@@ -917,7 +932,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
                   </View>
                 </View>
               ))}
-              <Text style={styles.footnote}>Sample menu · USD prices. Ask our team about allergens before ordering.</Text>
+              <Text style={styles.footnote}>Sample menu · USD prices. Ask our team about kava preparation, ingredients, and allergens.</Text>
             </>
           )}
 
@@ -937,7 +952,7 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
               </View>
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.sectionTitle}>Appearance</Text>
-                <Text style={styles.description}>Choose how Green Fork looks. The system option follows your device setting.</Text>
+                <Text style={styles.description}>Choose how Kava Grove looks. The system option follows your device setting.</Text>
                 <View style={styles.filters}>
                   {([
                     ['system', 'System'],
@@ -973,13 +988,20 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
               <View style={styles.pointsCard}>
                 <Text style={styles.pointsLabel}>YOUR POINTS BALANCE</Text>
                 <Text style={styles.points}>{points}<Text style={styles.pointsUnit}> points</Text></Text>
-                <Text style={styles.featureText}>Little visits. Lovely rewards.</Text>
-                <View accessibilityRole="progressbar" accessibilityLabel="Progress toward the lunch reward"
+                <Text style={styles.featureText}>Good company. Little perks.</Text>
+                <View accessibilityRole="progressbar" accessibilityLabel="Progress toward the Kava and bites pairing reward"
                   accessibilityValue={{ min: 0, max: 250, now: points }} style={styles.progressTrack}>
                   <View style={[styles.progressFill, { width: `${Math.min(points / 250 * 100, 100)}%` }]} />
                 </View>
-                <Text style={styles.featureText}>{Math.max(250 - points, 0)} points to a lunch on us</Text>
+                <Text style={styles.featureText}>{Math.max(250 - points, 0)} points to a Kava & Bites pairing</Text>
               </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setCheckInVisible(true)}
+                style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+              >
+                <Text style={styles.buttonText}>Scan event check-in QR</Text>
+              </Pressable>
               <Text accessibilityRole="header" style={styles.sectionTitle}>Pick your next perk</Text>
               {loadingRewards && <ActivityIndicator color={colors.brand} />}
               {rewards.map(reward => {
@@ -1005,14 +1027,29 @@ function MemberApp({ account, onSignOut }: { account: Account; onSignOut: () => 
                   </View>
                 );
               })}
+              <MemberBadges refreshKey={badgeRefreshKey} />
               <View style={styles.howItWorks}>
-                <Text accessibilityRole="header" style={styles.sectionTitle}>Good food comes full circle.</Text>
-                <Text style={styles.description}>Our sample program earns 10 points per $1 spent. In a live program, purchases would be verified in store before points are awarded.</Text>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>Your visits count.</Text>
+                <Text style={styles.description}>Check in at an event using the QR code shown by staff to add points and collect badges.</Text>
               </View>
+              <EventCheckInScanner
+                visible={checkInVisible}
+                onClose={() => setCheckInVisible(false)}
+                onCheckIn={(result: EventCheckInResult) => {
+                  setPoints(result.balance);
+                  setBadgeRefreshKey(current => current + 1);
+                  const unlocked = result.badgesAwarded.length > 0
+                    ? ` New badge${result.badgesAwarded.length === 1 ? '' : 's'}: ${result.badgesAwarded.map(badge => badge.name).join(', ')}.`
+                    : '';
+                  setNotice(result.alreadyApplied
+                    ? `You’re already checked in for ${result.eventTitle}.`
+                    : `Checked in for ${result.eventTitle}.${result.attendancePoints > 0 ? ` +${result.attendancePoints} points.` : ''}${unlocked}`);
+                }}
+              />
             </>
           )}
           {tab === 'Staff' && account.role !== 'member' && <StaffDashboard account={account} />}
-          <Text style={styles.footnote}>Sample menu.{'\n'}Accounts, events, rewards, points, redemptions, and RSVPs are server-managed.</Text>
+          <Text style={styles.footnote}>Kava Grove member preview.{'\n'}Accounts, events, rewards, points, redemptions, and RSVPs are server-managed.</Text>
         </ScrollView>
 
         <View accessibilityRole="tablist" style={[styles.tabBar, visibleTabs.length > 5 && styles.tabBarCompact]}>

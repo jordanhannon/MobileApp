@@ -47,9 +47,9 @@ CREATE TABLE IF NOT EXISTS rewards (
 );
 
 INSERT INTO rewards (id, name, points_cost, icon, active) VALUES
-  ('coffee', 'A coffee on us', 100, '☕', TRUE),
-  ('pastry', 'Your favorite pastry', 150, '🥐', TRUE),
-  ('lunch', 'Lunch, with love', 250, '🥗', TRUE)
+  ('coffee', 'Noble Kava Shell', 100, '🥥', TRUE),
+  ('pastry', 'Kava Flight', 150, '🥥', TRUE),
+  ('lunch', 'Kava & Bites Pairing', 250, '🍌', TRUE)
 ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
   points_cost = EXCLUDED.points_cost,

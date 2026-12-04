@@ -154,6 +154,7 @@ function eventInput(body: Record<string, unknown>, id: string): EventInput {
   const startsAtInput = stringField(body, 'startsAt', 1, 40);
   const startsAt = new Date(startsAtInput);
   const capacity = body.capacity;
+  const attendancePoints = body.attendancePoints ?? 10;
   const recurrence = body.recurrence;
   const recurrenceUntil = body.recurrenceUntil;
   if (!/(Z|[+-]\d{2}:\d{2})$/i.test(startsAtInput) || !Number.isFinite(startsAt.getTime())) {
@@ -164,6 +165,14 @@ function eventInput(body: Record<string, unknown>, id: string): EventInput {
     (typeof capacity !== 'number' || !Number.isInteger(capacity) || capacity < 1 || capacity > 100000)
   ) {
     throw new ApiError(400, 'invalid_request', 'Invalid capacity.');
+  }
+  if (
+    typeof attendancePoints !== 'number' ||
+    !Number.isInteger(attendancePoints) ||
+    attendancePoints < 0 ||
+    attendancePoints > 10000
+  ) {
+    throw new ApiError(400, 'invalid_request', 'Event attendance points must be a whole number between 0 and 10000.');
   }
   if (typeof body.rsvpOpen !== 'boolean') {
     throw new ApiError(400, 'invalid_request', 'Invalid RSVP status.');
@@ -196,6 +205,7 @@ function eventInput(body: Record<string, unknown>, id: string): EventInput {
     description: stringField(body, 'description', 1, 2000).trim(),
     tag: stringField(body, 'tag', 1, 60).trim(),
     capacity,
+    attendancePoints,
     rsvpOpen: body.rsvpOpen,
     bracketEnabled: body.bracketEnabled === true,
     recurrence,
@@ -654,6 +664,11 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
 
   app.get('/api/rewards', { preHandler: requireAccount }, async () => ({ rewards: await store.listRewards() }));
 
+  app.get('/api/me/badges', { preHandler: requireAccount }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    return { badges: await store.listUserBadges(request.account.id) };
+  });
+
   app.get('/api/events', { preHandler: requireAccount }, async request => {
     if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
     await store.finalizeDueBrackets();
@@ -665,6 +680,17 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
       return { events: await store.listEventsForMonth(request.account.id, `${query.month}-01`) };
     }
     return { events: await store.listEvents(request.account.id) };
+  });
+
+  app.post('/api/events/check-in', {
+    preHandler: requireAccount,
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    const body = bodyRecord(request.body);
+    const token = stringField(body, 'token', 32, 128);
+    const result = await store.checkInEvent(request.account.id, token);
+    return reply.code(result.alreadyApplied ? 200 : 201).send(result);
   });
 
   app.get('/api/events/:eventId/bracket', { preHandler: requireAccount }, async request => {
@@ -833,6 +859,25 @@ export function createApp({ config, store, emailSender, socialTokenVerifier = ne
   app.get('/api/admin/events', { preHandler: requireRole('staff', 'admin') }, async () => ({
     events: await store.listAdminEvents(),
   }));
+
+  app.post('/api/admin/events/:eventId/check-in-code', {
+    preHandler: requireRole('staff', 'admin'),
+  }, async request => {
+    if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+    const eventId = slugParameter(routeParameter(request, 'eventId', 80));
+    const body = bodyRecord(request.body);
+    const occurrenceStart = new Date(stringField(body, 'occurrenceStart', 1, 40));
+    if (!Number.isFinite(occurrenceStart.getTime())) {
+      throw new ApiError(400, 'invalid_request', 'Invalid event occurrence.');
+    }
+    return {
+      code: await store.createEventCheckInCode(
+        request.account.id,
+        eventId,
+        occurrenceStart.toISOString(),
+      ),
+    };
+  });
 
   app.post('/api/admin/events', { preHandler: requireRole('staff', 'admin') }, async (request, reply) => {
     if (!request.account) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');

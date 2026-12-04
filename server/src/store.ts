@@ -1,6 +1,7 @@
 import type {
-  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BracketGuest, BracketMatch,
+  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BadgeAward, BadgeProgress, BracketGuest, BracketMatch,
   EventAttendee, EventIdeasBoard, EventInput, EventRecord, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
+  EventCheckInCode, EventCheckInResult,
   NotificationPreferences, PushDelivery, PushPlatform,
   PointsLedgerEntry, PointsSummary, RedemptionResult, Reward, SocialIdentityInput, StaffEventIdea,
   SocialIdentityProvider, SocialIdentityResult, TournamentBracket, UserRecord, UserRole,
@@ -68,6 +69,9 @@ export interface Store {
   cleanupNotifications(): Promise<void>;
   listEvents(userId: string): Promise<MemberEvent[]>;
   listEventsForMonth(userId: string, monthStart: string): Promise<MemberEvent[]>;
+  createEventCheckInCode(actorId: string, eventId: string, occurrenceStart: string): Promise<EventCheckInCode>;
+  checkInEvent(userId: string, token: string): Promise<EventCheckInResult>;
+  listUserBadges(userId: string): Promise<BadgeProgress[]>;
   rsvpToEvent(userId: string, eventId: string, occurrenceStart: string): Promise<'rsvped' | 'already_rsvped'>;
   cancelEventRsvp(userId: string, eventId: string, occurrenceStart: string): Promise<boolean>;
   getEventBracket(eventId: string, occurrenceStart: string): Promise<TournamentBracket>;

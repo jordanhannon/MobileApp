@@ -1,7 +1,8 @@
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import type {
-  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BoardEventIdea, BracketGuest, BracketMatch,
+  Account, AdminReward, AdminUser, AnnouncementAudience, AppNotification, BadgeAward, BadgeProgress, BoardEventIdea, BracketGuest, BracketMatch,
+  EventCheckInCode, EventCheckInResult,
   EventAttendee, EventIdeaStatus, EventIdeasBoard, EventInput, EventRecord, ExpoReceipt, MemberEvent, MemberEventIdea, NotificationPage,
   NotificationPreferences, NotificationType, PushDelivery, PushPlatform, PointsLedgerEntry,
   PointsSummary, RedemptionResult, Reward, SocialIdentityInput, SocialIdentityResult, StaffEventIdea,
@@ -9,7 +10,7 @@ import type {
 } from './domain.js';
 import { StoreError } from './domain.js';
 import type { EmailTokenPurpose, Store } from './store.js';
-import { normalizeEmail } from './crypto.js';
+import { createOpaqueToken, hashOpaqueToken, normalizeEmail } from './crypto.js';
 
 type UserRow = QueryResultRow & {
   id: string;
@@ -43,6 +44,7 @@ type EventRow = QueryResultRow & {
   description: string;
   tag: string;
   capacity: number | null;
+  attendance_points?: number;
   rsvp_open: boolean;
   bracket_enabled: boolean;
   recurrence: EventRecord['recurrence'];
@@ -244,6 +246,7 @@ function toEvent(row: EventRow): EventRecord {
     description: row.description,
     tag: row.tag,
     capacity: row.capacity,
+    attendancePoints: row.attendance_points ?? 10,
     rsvpOpen: row.rsvp_open,
     bracketEnabled: row.bracket_enabled,
     recurrence: row.recurrence,
@@ -1150,8 +1153,11 @@ export class PostgresStore implements Store {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
-        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+      const idea = await client.query<QueryResultRow & {
+        status: EventIdeaStatus;
+        submitter_user_id: string;
+      }>(
+        'SELECT status, submitter_user_id FROM event_ideas WHERE id = $1 FOR UPDATE',
         [ideaId],
       );
       if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
@@ -1229,6 +1235,12 @@ export class PostgresStore implements Store {
           `UPDATE event_ideas SET status = 'published', reviewed_at = NOW(), reviewed_by = $2,
            published_at = NOW() WHERE id = $1`,
           [ideaId, actorId],
+        );
+        await client.query(
+          `INSERT INTO user_badges (user_id, badge_id, source_type, source_id)
+           VALUES ($1, 'community-voice', 'event_idea', $2)
+           ON CONFLICT (user_id, badge_id) DO NOTHING`,
+          [idea.rows[0].submitter_user_id, ideaId],
         );
       } else {
         await client.query(
@@ -1538,13 +1550,13 @@ export class PostgresStore implements Store {
              OR (occurrence_start AT TIME ZONE 'America/New_York')::DATE <= recurrence_until
            )
        ), occurrences AS (
-         SELECT id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled,
+         SELECT id, title, starts_at, description, tag, capacity, attendance_points, rsvp_open, bracket_enabled,
                 recurrence, recurrence_until, active, occurrence_start,
                 NULL::TEXT AS bracket_status
          FROM ranked
          WHERE occurrence_number <= 12
          UNION ALL
-         SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity, e.rsvp_open,
+         SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity, e.attendance_points, e.rsvp_open,
                 e.bracket_enabled, e.recurrence, e.recurrence_until, e.active,
                 b.occurrence_start, b.status
          FROM events e
@@ -1552,7 +1564,7 @@ export class PostgresStore implements Store {
          WHERE e.active = TRUE AND e.bracket_enabled = TRUE
            AND b.status = 'drawn' AND b.occurrence_start < NOW()
        )
-       SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity,
+       SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity, e.attendance_points,
               e.rsvp_open, e.bracket_enabled, e.recurrence,
               e.recurrence_until::TEXT AS recurrence_until, e.active,
               e.occurrence_start, e.bracket_status, COUNT(r.user_id)::INTEGER AS attendee_count,
@@ -1567,7 +1579,7 @@ export class PostgresStore implements Store {
        FROM occurrences e
        LEFT JOIN event_rsvps r
          ON r.event_id = e.id AND r.occurrence_start = e.occurrence_start
-       GROUP BY e.id, e.title, e.starts_at, e.description, e.tag, e.capacity,
+       GROUP BY e.id, e.title, e.starts_at, e.description, e.tag, e.capacity, e.attendance_points,
                 e.rsvp_open, e.bracket_enabled, e.recurrence, e.recurrence_until,
                 e.active, e.occurrence_start, e.bracket_status
        ORDER BY e.occurrence_start, e.id`,
@@ -1637,7 +1649,7 @@ export class PostgresStore implements Store {
              OR (occurrence_start AT TIME ZONE 'America/New_York')::DATE <= recurrence_until
            )
        )
-       SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity,
+       SELECT e.id, e.title, e.starts_at, e.description, e.tag, e.capacity, e.attendance_points,
               e.rsvp_open, e.bracket_enabled, e.recurrence,
               e.recurrence_until::TEXT AS recurrence_until, e.active,
               e.occurrence_start, b.status AS bracket_status,
@@ -1664,6 +1676,249 @@ export class PostgresStore implements Store {
       [userId, monthStart],
     );
     return result.rows.map(toMemberEvent);
+  }
+
+  async createEventCheckInCode(
+    actorId: string,
+    eventId: string,
+    occurrenceStart: string,
+  ): Promise<EventCheckInCode> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const eventResult = await client.query<QueryResultRow & {
+        id: string;
+        title: string;
+        starts_at: Date;
+        attendance_points: number;
+        recurrence: EventRecord['recurrence'];
+        recurrence_until: string | null;
+        active: boolean;
+      }>(
+        `SELECT id, title, starts_at, attendance_points, recurrence,
+                recurrence_until::TEXT AS recurrence_until, active
+         FROM events WHERE id = $1 FOR SHARE`,
+        [eventId],
+      );
+      const event = eventResult.rows[0];
+      if (!event || !event.active) throw new StoreError('event_not_found', 'Event not found.');
+      await this.assertEventOccurrence(eventId, occurrenceStart, event, client);
+      const window = await client.query<QueryResultRow & { open: boolean }>(
+        `SELECT $1::TIMESTAMPTZ >= NOW() - INTERVAL '6 hours'
+           AND $1::TIMESTAMPTZ <= NOW() + INTERVAL '30 minutes' AS open`,
+        [occurrenceStart],
+      );
+      if (!window.rows[0].open) {
+        throw new StoreError(
+          'event_checkin_window_conflict',
+          'Check-in QR codes are available from 30 minutes before an event until six hours after it starts.',
+        );
+      }
+
+      await client.query(
+        `UPDATE event_checkin_codes SET revoked_at = NOW()
+         WHERE event_id = $1 AND occurrence_start = $2 AND revoked_at IS NULL`,
+        [eventId, occurrenceStart],
+      );
+      const token = createOpaqueToken();
+      const result = await client.query<QueryResultRow & { expires_at: Date }>(
+        `INSERT INTO event_checkin_codes
+           (id, event_id, occurrence_start, token_hash, created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '2 minutes')
+         RETURNING expires_at`,
+        [randomUUID(), eventId, occurrenceStart, hashOpaqueToken(token), actorId],
+      );
+      const expiresAt = result.rows[0].expires_at.toISOString();
+      await this.writeAudit(client, actorId, 'event.checkin_code.issue', 'event', eventId, {
+        occurrenceStart,
+        expiresAt,
+      });
+      await client.query('COMMIT');
+      return {
+        token,
+        eventId,
+        eventTitle: event.title,
+        occurrenceStart,
+        attendancePoints: event.attendance_points,
+        expiresAt,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async checkInEvent(userId: string, token: string): Promise<EventCheckInResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const codeResult = await client.query<QueryResultRow & {
+        event_id: string;
+        event_title: string;
+        occurrence_start: Date;
+        attendance_points: number;
+      }>(
+        `SELECT code.event_id, event.title AS event_title, code.occurrence_start,
+                event.attendance_points
+         FROM event_checkin_codes code
+         JOIN events event ON event.id = code.event_id AND event.active = TRUE
+         WHERE code.token_hash = $1 AND code.revoked_at IS NULL AND code.expires_at > NOW()
+           AND code.occurrence_start >= NOW() - INTERVAL '6 hours'
+           AND code.occurrence_start <= NOW() + INTERVAL '30 minutes'
+         FOR SHARE OF code`,
+        [hashOpaqueToken(token)],
+      );
+      const code = codeResult.rows[0];
+      if (!code) {
+        throw new StoreError(
+          'event_checkin_code_invalid',
+          'This check-in code has expired or is no longer active. Ask staff for a fresh code.',
+        );
+      }
+
+      const checkInId = randomUUID();
+      const checkIn = await client.query(
+        `INSERT INTO event_checkins
+           (id, event_id, occurrence_start, user_id, points_awarded)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (event_id, occurrence_start, user_id) DO NOTHING
+         RETURNING id`,
+        [checkInId, code.event_id, code.occurrence_start, userId, code.attendance_points],
+      );
+      let alreadyApplied = checkIn.rowCount === 0;
+      let badgesAwarded: BadgeAward[] = [];
+      if (!alreadyApplied) {
+        if (code.attendance_points > 0) {
+          await client.query(
+            `INSERT INTO points_ledger (id, user_id, delta, entry_type, reference_id)
+             VALUES ($1, $2, $3, 'event_checkin', $4)`,
+            [randomUUID(), userId, code.attendance_points, checkInId],
+          );
+        }
+        badgesAwarded = await this.awardCheckInBadges(client, userId, checkInId);
+      } else {
+        const existing = await client.query<QueryResultRow & { points_awarded: number }>(
+          `SELECT points_awarded FROM event_checkins
+           WHERE event_id = $1 AND occurrence_start = $2 AND user_id = $3`,
+          [code.event_id, code.occurrence_start, userId],
+        );
+        if (!existing.rows[0]) throw new Error('Duplicate event check-in row was not available.');
+      }
+      const balanceResult = await client.query<QueryResultRow & { balance: string }>(
+        'SELECT COALESCE(SUM(delta), 0)::TEXT AS balance FROM points_ledger WHERE user_id = $1',
+        [userId],
+      );
+      const result: EventCheckInResult = {
+        eventTitle: code.event_title,
+        occurrenceStart: code.occurrence_start.toISOString(),
+        attendancePoints: alreadyApplied ? 0 : code.attendance_points,
+        balance: Number(balanceResult.rows[0].balance),
+        alreadyApplied,
+        badgesAwarded,
+      };
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listUserBadges(userId: string): Promise<BadgeProgress[]> {
+    const result = await this.pool.query<QueryResultRow & {
+      id: string;
+      name: string;
+      description: string;
+      icon: string;
+      target: number;
+      progress: string | number;
+      earned_at: Date | null;
+    }>(
+      `WITH attendance AS (
+         SELECT COUNT(*)::INTEGER AS checkins,
+                COUNT(DISTINCT LOWER(event.tag))::INTEGER AS event_types
+         FROM event_checkins checkin
+         JOIN events event ON event.id = checkin.event_id
+         WHERE checkin.user_id = $1
+       ), published_ideas AS (
+         SELECT COUNT(*)::INTEGER AS published_count
+         FROM event_ideas WHERE submitter_user_id = $1 AND status = 'published'
+       )
+       SELECT badge.id, badge.name, badge.description, badge.icon, badge.target,
+              user_badge.awarded_at AS earned_at,
+              CASE badge.id
+                WHEN 'first-event' THEN LEAST(attendance.checkins, badge.target)
+                WHEN 'regular-5' THEN LEAST(attendance.checkins, badge.target)
+                WHEN 'regular-10' THEN LEAST(attendance.checkins, badge.target)
+                WHEN 'event-explorer' THEN LEAST(attendance.event_types, badge.target)
+                WHEN 'community-voice' THEN LEAST(published_ideas.published_count, badge.target)
+                ELSE 0
+              END AS progress
+       FROM badges badge
+       CROSS JOIN attendance
+       CROSS JOIN published_ideas
+       LEFT JOIN user_badges user_badge
+         ON user_badge.badge_id = badge.id AND user_badge.user_id = $1
+       ORDER BY badge.sort_order`,
+      [userId],
+    );
+    return result.rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      icon: row.icon,
+      target: row.target,
+      progress: Number(row.progress),
+      earnedAt: row.earned_at?.toISOString() ?? null,
+    }));
+  }
+
+  private async awardCheckInBadges(
+    client: PoolClient,
+    userId: string,
+    checkInId: string,
+  ): Promise<BadgeAward[]> {
+    const stats = await client.query<QueryResultRow & {
+      checkins: number;
+      event_types: number;
+    }>(
+      `SELECT COUNT(*)::INTEGER AS checkins,
+              COUNT(DISTINCT LOWER(event.tag))::INTEGER AS event_types
+       FROM event_checkins checkin
+       JOIN events event ON event.id = checkin.event_id
+       WHERE checkin.user_id = $1`,
+      [userId],
+    );
+    const { checkins, event_types: eventTypes } = stats.rows[0];
+    const badgeIds = [
+      ...(checkins >= 1 ? ['first-event'] : []),
+      ...(checkins >= 5 ? ['regular-5'] : []),
+      ...(checkins >= 10 ? ['regular-10'] : []),
+      ...(eventTypes >= 3 ? ['event-explorer'] : []),
+    ];
+    if (badgeIds.length === 0) return [];
+    const inserted = await client.query<QueryResultRow & { badge_id: string }>(
+      `INSERT INTO user_badges (user_id, badge_id, source_type, source_id)
+       SELECT $1, badge.id, 'event_checkin', $3
+       FROM badges badge WHERE badge.id = ANY($2::TEXT[])
+       ON CONFLICT (user_id, badge_id) DO NOTHING
+       RETURNING badge_id`,
+      [userId, badgeIds, checkInId],
+    );
+    if (inserted.rowCount === 0) return [];
+    const earned = await client.query<QueryResultRow & {
+      id: string;
+      name: string;
+      icon: string;
+    }>(
+      'SELECT id, name, icon FROM badges WHERE id = ANY($1::TEXT[]) ORDER BY sort_order',
+      [inserted.rows.map(row => row.badge_id)],
+    );
+    return earned.rows;
   }
 
   async rsvpToEvent(
@@ -2460,7 +2715,8 @@ export class PostgresStore implements Store {
 
   async listAdminEvents(): Promise<EventRecord[]> {
     const result = await this.pool.query<EventRow>(
-      `SELECT id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled,
+      `SELECT id, title, starts_at, description, tag, capacity, attendance_points,
+              rsvp_open, bracket_enabled,
               recurrence, recurrence_until::TEXT AS recurrence_until, active
        FROM events ORDER BY starts_at, id`,
     );
@@ -2480,14 +2736,15 @@ export class PostgresStore implements Store {
       await client.query('BEGIN');
       const result = await client.query<EventRow>(
         `INSERT INTO events
-           (id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled, recurrence, recurrence_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           (id, title, starts_at, description, tag, capacity, attendance_points,
+            rsvp_open, bracket_enabled, recurrence, recurrence_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled,
-                   recurrence, recurrence_until::TEXT AS recurrence_until, active`,
+                   attendance_points, recurrence, recurrence_until::TEXT AS recurrence_until, active`,
         [
           input.id, input.title, input.startsAt, input.description,
-          input.tag, input.capacity, input.rsvpOpen, input.bracketEnabled,
-          input.recurrence, input.recurrenceUntil,
+          input.tag, input.capacity, input.attendancePoints, input.rsvpOpen,
+          input.bracketEnabled, input.recurrence, input.recurrenceUntil,
         ],
       );
       const event = toEvent(result.rows[0]);
@@ -2508,7 +2765,8 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const currentResult = await client.query<EventRow>(
-        `SELECT id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled,
+        `SELECT id, title, starts_at, description, tag, capacity, attendance_points,
+                rsvp_open, bracket_enabled,
                 recurrence, recurrence_until::TEXT AS recurrence_until, active
          FROM events WHERE id = $1 FOR UPDATE`,
         [eventId],
@@ -2550,14 +2808,17 @@ export class PostgresStore implements Store {
       const result = await client.query<EventRow>(
         `UPDATE events
          SET title = $2, starts_at = $3, description = $4, tag = $5, capacity = $6,
-             rsvp_open = $7, bracket_enabled = $8, recurrence = $9, recurrence_until = $10,
+             attendance_points = $7, rsvp_open = $8, bracket_enabled = $9,
+             recurrence = $10, recurrence_until = $11,
              updated_at = NOW()
          WHERE id = $1
-         RETURNING id, title, starts_at, description, tag, capacity, rsvp_open, bracket_enabled,
-                   recurrence, recurrence_until::TEXT AS recurrence_until, active`,
+         RETURNING id, title, starts_at, description, tag, capacity, attendance_points,
+                   rsvp_open, bracket_enabled, recurrence,
+                   recurrence_until::TEXT AS recurrence_until, active`,
         [
           eventId, input.title, input.startsAt, input.description, input.tag,
-          input.capacity, input.rsvpOpen, input.bracketEnabled, input.recurrence, input.recurrenceUntil,
+          input.capacity, input.attendancePoints, input.rsvpOpen, input.bracketEnabled,
+          input.recurrence, input.recurrenceUntil,
         ],
       );
       const event = toEvent(result.rows[0]);

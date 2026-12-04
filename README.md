@@ -1,7 +1,8 @@
-# Green Fork Rewards
+# Kava Grove Rewards
 
-A React Native loyalty-program app built with Expo and TypeScript, backed by a
-TypeScript REST API and PostgreSQL.
+A kava-bar community and rewards app built with Expo and TypeScript, backed by
+a TypeScript REST API and PostgreSQL. Members can explore kava, tea, and
+island-inspired bites, join community events, and earn rewards.
 
 ## Run locally
 
@@ -113,6 +114,20 @@ an EAS development build; local iOS builds require macOS.
   separately through the existing event-management tools.
 - Run `npm run migrate --prefix server` to apply migration `008_event_ideas.sql`.
 
+## Event check-ins and badges
+
+- Staff and admins can issue a short-lived check-in QR from Staff → Check-ins.
+  The code is valid for two minutes and can be issued from 30 minutes before an
+  event until six hours after it starts. Refreshing a code revokes the previous
+  one for that event occurrence.
+- Members scan the code from Rewards. A member can check in once per event
+  occurrence, without needing an RSVP. The event's configured attendance-point
+  award (10 by default, from 0 to 10,000) is recorded in the points ledger.
+- The badge collection includes first attendance, 5 and 10 check-ins, attending
+  three distinct event types, and having an idea published for voting.
+- Apply migration `010_event_checkins_badges.sql` with
+  `npm run migrate --prefix server` before using check-ins and badges.
+
 ## Validate
 
 ```sh
@@ -149,8 +164,10 @@ migration first with `npm run migrate --prefix server`.
   workflows are not implemented yet.
 - Staff and admin access is assigned to existing accounts only. Members can
   browse upcoming events in a list paginated five at a time or in a monthly
-  calendar. Past events remain viewable from the calendar, but RSVPs close when
-  an occurrence starts. Members RSVP separately to each one-time or recurring
+  calendar. The list shows only the next upcoming occurrence of each recurring
+  series; the calendar continues to show every occurrence in the selected month.
+  Past events remain viewable from the calendar, but RSVPs close when an
+  occurrence starts. Members RSVP separately to each one-time or recurring
   event occurrence. Staff and admins can create, edit, and archive events,
   including weekly and monthly series with an optional end date; event times
   use America/New_York and follow

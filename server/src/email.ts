@@ -26,8 +26,8 @@ class SmtpEmailSender implements EmailSender {
     await this.transport.sendMail({
       from: this.from,
       to: email,
-      subject: 'Verify your Green Fork account',
-      text: `Your Green Fork verification code is ${code}. It expires in 15 minutes.`,
+      subject: 'Verify your Kava Grove account',
+      text: `Your Kava Grove verification code is ${code}. It expires in 15 minutes.`,
     });
   }
 
@@ -35,8 +35,8 @@ class SmtpEmailSender implements EmailSender {
     await this.transport.sendMail({
       from: this.from,
       to: email,
-      subject: 'Reset your Green Fork password',
-      text: `Your Green Fork password reset code is ${code}. It expires in 15 minutes.`,
+      subject: 'Reset your Kava Grove password',
+      text: `Your Kava Grove password reset code is ${code}. It expires in 15 minutes.`,
     });
   }
 }

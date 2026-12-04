@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
 import { ApiError, Account } from './auth';
 import EasternDateTimePicker from './EasternDateTimePicker';
 import { easternDatePart, formatEasternDateTime } from './easternDateTime';
@@ -10,15 +11,17 @@ import {
   type ManagedEventInput, type ManagedReward, type ManagedRewardInput, type PointsSummary,
   type StaffUser,
 } from './adminApi';
-import { fetchEvents, type AppEvent } from './eventsApi';
+import { fetchEvents, fetchEventsForMonth, type AppEvent } from './eventsApi';
+import { createCheckInCode, type EventCheckInCode } from './checkInApi';
 import { useAppTheme } from './theme';
 import StaffAnnouncements from './StaffAnnouncements';
 import StaffIdeas from './StaffIdeas';
 
-type Section = 'Users' | 'RSVPs' | 'Points' | 'Events' | 'Manage' | 'Announcements' | 'Ideas';
-type EventDraft = Omit<ManagedEventInput, 'capacity' | 'recurrenceUntil'> & {
+type Section = 'Users' | 'RSVPs' | 'Points' | 'Check-ins' | 'Events' | 'Manage' | 'Announcements' | 'Ideas';
+type EventDraft = Omit<ManagedEventInput, 'capacity' | 'recurrenceUntil' | 'attendancePoints'> & {
   capacity: string;
   recurrenceUntil: string;
+  attendancePoints: string;
 };
 type RewardDraft = ManagedRewardInput;
 
@@ -28,6 +31,7 @@ const emptyEvent: EventDraft = {
   description: '',
   tag: '',
   capacity: '',
+  attendancePoints: '10',
   rsvpOpen: true,
   bracketEnabled: false,
   recurrence: 'none',
@@ -45,8 +49,8 @@ export default function StaffDashboard({ account }: { account: Account }) {
   const styles = useStaffStyles();
   const isAdmin = account.role === 'admin';
   const sections: Section[] = isAdmin
-    ? ['Users', 'RSVPs', 'Points', 'Manage', 'Announcements', 'Ideas']
-    : ['Users', 'RSVPs', 'Points', 'Events', 'Announcements', 'Ideas'];
+    ? ['Users', 'RSVPs', 'Points', 'Check-ins', 'Manage', 'Announcements', 'Ideas']
+    : ['Users', 'RSVPs', 'Points', 'Check-ins', 'Events', 'Announcements', 'Ideas'];
   const [section, setSection] = useState<Section>('Users');
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<StaffUser[]>([]);
@@ -58,6 +62,10 @@ export default function StaffDashboard({ account }: { account: Account }) {
   const [summary, setSummary] = useState<PointsSummary | null>(null);
   const [events, setEvents] = useState<AppEvent[]>([]);
   const [selectedEventKey, setSelectedEventKey] = useState('');
+  const [checkInEvents, setCheckInEvents] = useState<AppEvent[]>([]);
+  const [selectedCheckInEventKey, setSelectedCheckInEventKey] = useState('');
+  const [checkInCode, setCheckInCode] = useState<EventCheckInCode | null>(null);
+  const [clock, setClock] = useState(Date.now());
   const [attendees, setAttendees] = useState<EventAttendee[]>([]);
   const [attendeeTotal, setAttendeeTotal] = useState(0);
   const [managedEvents, setManagedEvents] = useState<ManagedEvent[]>([]);
@@ -70,6 +78,16 @@ export default function StaffDashboard({ account }: { account: Account }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const selectedEvent = events.find(event => eventKey(event) === selectedEventKey);
+  const selectedCheckInEvent = checkInEvents.find(event => eventKey(event) === selectedCheckInEventKey);
+  const checkInStart = selectedCheckInEvent ? Date.parse(selectedCheckInEvent.occurrenceStart) : Number.NaN;
+  const checkInWindowOpen = Number.isFinite(checkInStart) &&
+    checkInStart >= clock - 6 * 60 * 60 * 1000 &&
+    checkInStart <= clock + 30 * 60 * 1000;
+  const checkInCandidates = checkInEvents.filter(event => {
+    const startsAt = Date.parse(event.occurrenceStart);
+    return event.active && startsAt >= clock - 6 * 60 * 60 * 1000 &&
+      startsAt <= clock + 30 * 24 * 60 * 60 * 1000;
+  });
 
   useEffect(() => {
     let active = true;
@@ -92,6 +110,40 @@ export default function StaffDashboard({ account }: { account: Account }) {
       })
       .catch(caught => { if (active) showError(caught, 'Unable to load events.'); });
     return () => { active = false; };
+  }, [section]);
+
+  useEffect(() => {
+    if (section !== 'Check-ins') return;
+    let active = true;
+    const currentMonth = easternDatePart(new Date().toISOString()).slice(0, 7);
+    Promise.all([fetchEvents(), fetchEventsForMonth(currentMonth)])
+      .then(([upcoming, thisMonth]) => {
+        if (!active) return;
+        const unique = new Map<string, AppEvent>();
+        [...thisMonth, ...upcoming].forEach(event => unique.set(eventKey(event), event));
+        const now = Date.now();
+        const result = [...unique.values()]
+          .filter(event => {
+            const startsAt = Date.parse(event.occurrenceStart);
+            return event.active && startsAt >= now - 6 * 60 * 60 * 1000 &&
+              startsAt <= now + 30 * 24 * 60 * 60 * 1000;
+          })
+          .sort((left, right) => Date.parse(left.occurrenceStart) - Date.parse(right.occurrenceStart));
+        setCheckInEvents(result);
+        setSelectedCheckInEventKey(current =>
+          result.some(event => eventKey(event) === current)
+            ? current
+            : result[0] ? eventKey(result[0]) : '');
+        setCheckInCode(null);
+      })
+      .catch(caught => { if (active) showError(caught, 'Unable to load event check-in options.'); });
+    return () => { active = false; };
+  }, [section]);
+
+  useEffect(() => {
+    if (section !== 'Check-ins') return;
+    const interval = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(interval);
   }, [section]);
 
   useEffect(() => {
@@ -208,9 +260,15 @@ export default function StaffDashboard({ account }: { account: Account }) {
       setError('Capacity must be a positive whole number, or blank for unlimited.');
       return;
     }
+    const attendancePoints = Number(eventDraft.attendancePoints);
+    if (!Number.isInteger(attendancePoints) || attendancePoints < 0 || attendancePoints > 10000) {
+      setError('Check-in points must be a whole number between 0 and 10000.');
+      return;
+    }
     const input: ManagedEventInput = {
       ...eventDraft,
       capacity,
+      attendancePoints,
       recurrenceUntil: eventDraft.recurrence === 'none' || eventDraft.recurrenceUntil === ''
         ? null
         : eventDraft.recurrenceUntil,
@@ -224,6 +282,20 @@ export default function StaffDashboard({ account }: { account: Account }) {
     }, editingEventId ? 'Event updated.' : 'Event created.');
   }
 
+  async function issueCheckInCode() {
+    if (!selectedCheckInEvent) {
+      setError('Choose an event occurrence first.');
+      return;
+    }
+    await runAction(async () => {
+      const code = await createCheckInCode(
+        selectedCheckInEvent.id,
+        selectedCheckInEvent.occurrenceStart,
+      );
+      setCheckInCode(code);
+    }, 'A fresh check-in QR code is ready. It expires in two minutes.');
+  }
+
   function editEvent(event: ManagedEvent) {
     setEditingEventId(event.id);
     setEventDraft({
@@ -232,6 +304,7 @@ export default function StaffDashboard({ account }: { account: Account }) {
       description: event.description,
       tag: event.tag,
       capacity: event.capacity === null ? '' : String(event.capacity),
+      attendancePoints: String(event.attendancePoints),
       rsvpOpen: event.rsvpOpen,
       bracketEnabled: event.bracketEnabled,
       recurrence: event.recurrence,
@@ -403,6 +476,64 @@ export default function StaffDashboard({ account }: { account: Account }) {
         </View>
       )}
 
+      {section === 'Check-ins' && (
+        <View style={styles.panel}>
+          <Text style={styles.subheading}>In-person event check-ins</Text>
+          <Text style={styles.muted}>
+            Members scan this short-lived QR code in the app. Each account can check in once per event occurrence.
+            Codes expire after two minutes.
+          </Text>
+          {checkInCandidates.length === 0 && (
+            <Text style={styles.muted}>No active or upcoming event occurrences are available in the next 30 days.</Text>
+          )}
+          {checkInCandidates.map(event => (
+            <ActionButton
+              key={eventKey(event)}
+              label={`${event.title} · ${formatEasternDateTime(event.occurrenceStart)}`}
+              disabled={pending}
+              selected={selectedCheckInEventKey === eventKey(event)}
+              onPress={() => {
+                setSelectedCheckInEventKey(eventKey(event));
+                setCheckInCode(null);
+                setError('');
+                setNotice('');
+              }}
+            />
+          ))}
+          {selectedCheckInEvent && (
+            <>
+              <Text style={styles.detail}>
+                {selectedCheckInEvent.title} · {formatEasternDateTime(selectedCheckInEvent.occurrenceStart)}
+              </Text>
+              <Text style={styles.muted}>
+                Members earn {selectedCheckInEvent.attendancePoints} points after a successful check-in.
+                A code can be issued from 30 minutes before the event until six hours after it starts.
+              </Text>
+              <ActionButton
+                label={checkInCode && Date.parse(checkInCode.expiresAt) > clock ? 'Refresh check-in QR' : 'Show check-in QR'}
+                disabled={pending || !checkInWindowOpen}
+                onPress={() => void issueCheckInCode()}
+              />
+              {!checkInWindowOpen && (
+                <Text style={styles.muted}>QR issuance opens 30 minutes before the event and closes six hours after it starts.</Text>
+              )}
+              {checkInCode && Date.parse(checkInCode.expiresAt) > clock && (
+                <View style={styles.qrCard}>
+                  <QRCode value={checkInCode.token} size={220} color="#000000" backgroundColor="#FFFFFF" />
+                  <Text style={styles.detail}>Ask members to scan this code in Kava Grove.</Text>
+                  <Text style={styles.muted}>
+                    Expires in {Math.max(1, Math.ceil((Date.parse(checkInCode.expiresAt) - clock) / 1000))} seconds.
+                  </Text>
+                </View>
+              )}
+              {checkInCode && Date.parse(checkInCode.expiresAt) <= clock && (
+                <Text style={styles.muted}>This QR code expired. Generate a fresh one for new check-ins.</Text>
+              )}
+            </>
+          )}
+        </View>
+      )}
+
       {(section === 'Events' || (section === 'Manage' && isAdmin)) && (
         <>
           <View style={styles.panel}>
@@ -419,6 +550,7 @@ export default function StaffDashboard({ account }: { account: Account }) {
             <Field label="Description" value={eventDraft.description} multiline onChangeText={description => setEventDraft(current => ({ ...current, description }))} />
             <Field label="Tag" value={eventDraft.tag} onChangeText={tag => setEventDraft(current => ({ ...current, tag }))} />
             <Field label="Capacity (blank for unlimited)" value={eventDraft.capacity} keyboardType="numeric" onChangeText={capacity => setEventDraft(current => ({ ...current, capacity }))} />
+            <Field label="Points for verified check-in" value={eventDraft.attendancePoints} keyboardType="numeric" onChangeText={attendancePoints => setEventDraft(current => ({ ...current, attendancePoints }))} />
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>Repeats</Text>
               <View style={styles.inlineActions}>
@@ -478,6 +610,7 @@ export default function StaffDashboard({ account }: { account: Account }) {
                   {event.active ? 'Active' : 'Archived'} · {event.rsvpOpen ? 'RSVPs open' : 'RSVPs closed'}
                   {' · '}{event.bracketEnabled ? 'Bracket enabled' : 'Bracket disabled'}
                   {' · '}{event.recurrence === 'none' ? 'One-time' : `Repeats ${event.recurrence}`}
+                  {' · '}{event.attendancePoints} check-in points
                   {' · '}{formatEasternDateTime(event.startsAt)}
                   {event.recurrenceUntil ? ` · Through ${event.recurrenceUntil}` : ''}
                 </Text>
@@ -614,6 +747,7 @@ function useStaffStyles() {
     sectionButtonTextActive: { color: colors.brandText },
     panel: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: 16, borderWidth: 1, gap: 12, padding: 16 },
     card: { backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: 12, borderWidth: 1, gap: 8, padding: 12 },
+    qrCard: { alignItems: 'center', backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: 14, borderWidth: 1, gap: 10, padding: 16 },
     cardTitle: { color: colors.text, fontSize: 15, fontWeight: '700' },
     input: { backgroundColor: colors.inputBackground, borderColor: colors.border, borderRadius: 10, borderWidth: 1, color: colors.text, minHeight: 44, paddingHorizontal: 12, paddingVertical: 9 },
     multiline: { minHeight: 76, textAlignVertical: 'top' },

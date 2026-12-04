@@ -56,7 +56,7 @@ let refreshInFlight: Promise<Account | null> | null = null;
 function apiUrl(path: string): string {
   const baseUrl = process.env.EXPO_PUBLIC_API_URL;
   if (!baseUrl) {
-    throw new ApiError(0, 'api_not_configured', 'Configure EXPO_PUBLIC_API_URL to connect to the Green Fork API.');
+    throw new ApiError(0, 'api_not_configured', 'Configure EXPO_PUBLIC_API_URL to connect to the Kava Grove API.');
   }
   return `${baseUrl.replace(/\/+$/, '')}${path}`;
 }

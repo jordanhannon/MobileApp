@@ -23,6 +23,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
   const monthlyEventId = `monthly-${userId.slice(0, 8)}`;
   const bracketEventId = `bracket-${userId.slice(0, 8)}`;
   const reminderEventId = `reminder-${userId.slice(0, 8)}`;
+  const checkInEventId = `checkin-${userId.slice(0, 8)}`;
   const rewardId = `integration-${userId.slice(0, 8)}`;
   const socialNonceHashes: string[] = [];
   const tokenHash = () => randomBytes(32).toString('hex');
@@ -51,6 +52,8 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
     assert.deepEqual((await store.listEventIdeas(userId)).ideas, []);
     assert.equal((await store.listEventIdeas(userId)).mySubmissions[0].id, idea.id);
     await store.publishEventIdea(adminId, idea.id);
+    assert.ok((await store.listUserBadges(userId))
+      .find(badge => badge.id === 'community-voice')?.earnedAt);
     await Promise.all([
       store.castEventIdeaVote(userId, idea.id),
       store.castEventIdeaVote(userId, idea.id),
@@ -231,6 +234,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Capacity and attendee test.',
       tag: 'TEST',
       capacity: 1,
+      attendancePoints: 10,
       rsvpOpen: true,
       bracketEnabled: false,
       recurrence: 'weekly',
@@ -244,11 +248,43 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Reminder scheduling test.',
       tag: 'TEST',
       capacity: null,
+      attendancePoints: 10,
       rsvpOpen: true,
       bracketEnabled: false,
       recurrence: 'none',
       recurrenceUntil: null,
     });
+    const checkInStart = new Date(Date.now() + 5 * 60_000).toISOString();
+    await store.createEvent(adminId, {
+      id: checkInEventId,
+      title: 'Integration Check-in Event',
+      startsAt: checkInStart,
+      description: 'QR check-in, points, and badge persistence test.',
+      tag: 'CHECKIN',
+      capacity: null,
+      attendancePoints: 37,
+      rsvpOpen: true,
+      bracketEnabled: false,
+      recurrence: 'none',
+      recurrenceUntil: null,
+    });
+    const visibleCheckInEvent = (await store.listEvents(userId))
+      .find(event => event.id === checkInEventId);
+    assert.equal(visibleCheckInEvent?.attendancePoints, 37);
+    const checkInCode = await store.createEventCheckInCode(adminId, checkInEventId, checkInStart);
+    assert.equal(checkInCode.attendancePoints, 37);
+    const checkInResult = await store.checkInEvent(userId, checkInCode.token);
+    assert.equal(checkInResult.attendancePoints, 37);
+    assert.equal(checkInResult.alreadyApplied, false);
+    assert.ok(checkInResult.badgesAwarded.some(badge => badge.id === 'first-event'));
+    const repeatedCheckIn = await store.checkInEvent(userId, checkInCode.token);
+    assert.equal(repeatedCheckIn.attendancePoints, 0);
+    assert.equal(repeatedCheckIn.alreadyApplied, true);
+    assert.equal(repeatedCheckIn.balance, 37);
+    assert.ok((await store.listUserBadges(userId)).find(badge => badge.id === 'first-event')?.earnedAt);
+    assert.ok((await store.listNotifications(userId, 50, 0)).items.some(
+      item => item.type === 'points_earned' && item.body.includes('Integration Check-in Event'),
+    ));
     await store.updateNotificationPreferences(userId, {
       rsvpUpdatesEnabled: true,
       eventChangesEnabled: true,
@@ -315,6 +351,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Past calendar occurrence and RSVP cutoff test.',
       tag: 'TEST',
       capacity: null,
+      attendancePoints: 10,
       rsvpOpen: true,
       bracketEnabled: false,
       recurrence: 'none',
@@ -335,6 +372,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
         description: 'Updated capacity and attendee test.',
         tag: 'TEST',
         capacity: 1,
+        attendancePoints: 10,
         rsvpOpen: true,
         bracketEnabled: false,
         recurrence: 'weekly',
@@ -350,6 +388,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Updated capacity and attendee test.',
       tag: 'TEST',
       capacity: 1,
+      attendancePoints: 10,
       rsvpOpen: false,
       bracketEnabled: false,
       recurrence: 'weekly',
@@ -368,6 +407,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Occurrence-specific pool bracket test.',
       tag: 'POOL',
       capacity: 4,
+      attendancePoints: 10,
       rsvpOpen: false,
       bracketEnabled: true,
       recurrence: 'weekly',
@@ -464,6 +504,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       description: 'Monthly recurrence end-of-month test.',
       tag: 'TEST',
       capacity: null,
+      attendancePoints: 10,
       rsvpOpen: true,
       bracketEnabled: false,
       recurrence: 'monthly',

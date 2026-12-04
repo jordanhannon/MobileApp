@@ -55,7 +55,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     smtpSecure: env.SMTP_SECURE === 'true',
     smtpUser: env.SMTP_USER ?? '',
     smtpPassword: env.SMTP_PASSWORD ?? '',
-    emailFrom: env.SMTP_FROM ?? 'Green Fork <no-reply@example.com>',
+    emailFrom: env.SMTP_FROM ?? 'Kava Grove <no-reply@example.com>',
     sessionCookieName: 'gf_refresh',
     googleClientIds: (env.GOOGLE_CLIENT_IDS ?? '')
       .split(',')

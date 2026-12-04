@@ -155,8 +155,8 @@ export default function EventIdeas() {
   return (
     <View style={styles.container}>
       <View style={styles.panel}>
-        <Text style={styles.title}>Have an idea for an event? Submit it here!</Text>
-        <Text style={styles.body}>Staff will review your suggestion before it appears on the community voting board.</Text>
+        <Text style={styles.title}>Have an idea for a kava night, tasting, or gathering?</Text>
+        <Text style={styles.body}>Staff will review your suggestion before it appears on the Kava Grove community board.</Text>
         {error !== '' && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
         {notice !== '' && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
         <TextInput

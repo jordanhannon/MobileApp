@@ -46,6 +46,7 @@ export type ManagedEventInput = {
   description: string;
   tag: string;
   capacity: number | null;
+  attendancePoints: number;
   rsvpOpen: boolean;
   bracketEnabled: boolean;
   recurrence: 'none' | 'weekly' | 'monthly';

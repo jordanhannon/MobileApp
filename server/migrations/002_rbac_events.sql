@@ -59,21 +59,21 @@ INSERT INTO events
   (id, title, starts_at, ends_at, description, tag, icon)
 VALUES
   (
-    'tasting', 'A taste of the season',
+    'tasting', 'Noble Kava Tasting',
     '2026-11-14 11:00:00-05', '2026-11-14 13:00:00-05',
-    'Meet our seasonal favorites with a tasting made for our members.',
-    'MEMBER EXCLUSIVE', '🥐'
+    'Explore different kava preparations in a relaxed guided tasting.',
+    'MEMBER EXCLUSIVE', '🥥'
   ),
   (
-    'coffee', 'Coffee & good company',
+    'coffee', 'Kava & Community',
     '2026-11-21 09:00:00-05', '2026-11-21 11:00:00-05',
-    'Discover your new favorite brew at a relaxed coffee workshop.',
-    'COMMUNITY', '☕'
+    'Meet new neighbors over a kava introduction and easy conversation.',
+    'COMMUNITY', '🥥'
   ),
   (
-    'supper', 'The neighborhood table',
+    'supper', 'Kava House Gathering',
     '2026-11-28 17:00:00-05', '2026-11-28 19:00:00-05',
-    'Come together for a cozy evening of fresh food and friendly faces.',
-    'IN STORE', '🥗'
+    'Settle in for an evening of shared shells, island-inspired bites, and good conversation.',
+    'IN STORE', '🥥'
   )
 ON CONFLICT (id) DO NOTHING;
