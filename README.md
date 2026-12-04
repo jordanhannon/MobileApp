@@ -124,8 +124,12 @@ an EAS development build; local iOS builds require macOS.
   occurrence, without needing an RSVP. The event's configured attendance-point
   award (10 by default, from 0 to 10,000) is recorded in the points ledger.
 - The badge collection includes first attendance, 5 and 10 check-ins, attending
-  three distinct event types, and having an idea published for voting.
-- Apply migration `010_event_checkins_badges.sql` with
+  three distinct event types, having an idea published for voting, check-ins in
+  three consecutive Monday-start weeks or calendar months (Eastern time), and
+  voting on five distinct ideas that have been published. Streak progress is
+  based on the latest consecutive check-in periods.
+- Apply migrations `010_event_checkins_badges.sql` and
+  `011_continuous_engagement_badges.sql` with
   `npm run migrate --prefix server` before using check-ins and badges.
 
 ## Validate

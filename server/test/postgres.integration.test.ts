@@ -70,6 +70,20 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
     ideasBoard = await store.listEventIdeas(userId);
     assert.equal(ideasBoard.ideas[0].voteCount, 1);
     assert.equal(ideasBoard.ideas[0].hasVoted, false);
+    for (let index = 0; index < 5; index += 1) {
+      const ballotIdea = await store.submitEventIdea(
+        userId,
+        `Integration Ballot Idea ${index + 1}`,
+        'A distinct published idea for testing community voting progress.',
+      );
+      await store.publishEventIdea(adminId, ballotIdea.id);
+      await store.castEventIdeaVote(userId, ballotIdea.id);
+      if (index === 0) await store.castEventIdeaVote(userId, ballotIdea.id);
+      const badge = (await store.listUserBadges(userId))
+        .find(item => item.id === 'community-ballot');
+      assert.equal(badge?.progress, index + 1);
+      assert.equal(Boolean(badge?.earnedAt), index === 4);
+    }
     await store.closeEventIdeaVoting(adminId, idea.id);
     ideasBoard = await store.listEventIdeas(userId);
     assert.equal(ideasBoard.ideas[0].status, 'closed');
@@ -269,6 +283,28 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       recurrence: 'none',
       recurrenceUntil: null,
     });
+    await pool.query(
+      `INSERT INTO event_checkins (id, event_id, occurrence_start, user_id, points_awarded)
+       SELECT gen_random_uuid(), $1, occurrence_start, $2, 0
+       FROM (
+         SELECT (DATE_TRUNC('week', $3::TIMESTAMPTZ AT TIME ZONE 'America/New_York')
+                 - INTERVAL '2 weeks' + INTERVAL '2 days' + INTERVAL '12 hours')
+                AT TIME ZONE 'America/New_York' AS occurrence_start
+         UNION
+         SELECT (DATE_TRUNC('week', $3::TIMESTAMPTZ AT TIME ZONE 'America/New_York')
+                 - INTERVAL '1 week' + INTERVAL '2 days' + INTERVAL '12 hours')
+                AT TIME ZONE 'America/New_York'
+         UNION
+         SELECT (DATE_TRUNC('month', $3::TIMESTAMPTZ AT TIME ZONE 'America/New_York')
+                 - INTERVAL '2 months' + INTERVAL '15 days' + INTERVAL '12 hours')
+                AT TIME ZONE 'America/New_York'
+         UNION
+         SELECT (DATE_TRUNC('month', $3::TIMESTAMPTZ AT TIME ZONE 'America/New_York')
+                 - INTERVAL '1 month' + INTERVAL '15 days' + INTERVAL '12 hours')
+                AT TIME ZONE 'America/New_York'
+       ) history` ,
+      [checkInEventId, userId, checkInStart],
+    );
     const visibleCheckInEvent = (await store.listEvents(userId))
       .find(event => event.id === checkInEventId);
     assert.equal(visibleCheckInEvent?.attendancePoints, 37);
@@ -278,11 +314,16 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
     assert.equal(checkInResult.attendancePoints, 37);
     assert.equal(checkInResult.alreadyApplied, false);
     assert.ok(checkInResult.badgesAwarded.some(badge => badge.id === 'first-event'));
+    assert.ok(checkInResult.badgesAwarded.some(badge => badge.id === 'weekly-roots'));
+    assert.ok(checkInResult.badgesAwarded.some(badge => badge.id === 'steady-roots'));
     const repeatedCheckIn = await store.checkInEvent(userId, checkInCode.token);
     assert.equal(repeatedCheckIn.attendancePoints, 0);
     assert.equal(repeatedCheckIn.alreadyApplied, true);
     assert.equal(repeatedCheckIn.balance, 37);
     assert.ok((await store.listUserBadges(userId)).find(badge => badge.id === 'first-event')?.earnedAt);
+    const checkInBadges = await store.listUserBadges(userId);
+    assert.equal(checkInBadges.find(badge => badge.id === 'weekly-roots')?.progress, 3);
+    assert.equal(checkInBadges.find(badge => badge.id === 'steady-roots')?.progress, 3);
     assert.ok((await store.listNotifications(userId, 50, 0)).items.some(
       item => item.type === 'points_earned' && item.body.includes('Integration Check-in Event'),
     ));

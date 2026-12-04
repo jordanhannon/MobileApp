@@ -138,6 +138,35 @@ function bracketResultsCloseAtSql(occurrenceStartSql: string): string {
           AT TIME ZONE 'America/New_York'`;
 }
 
+const eventCheckInStreakCtes = `
+  checkin_periods AS (
+    SELECT DISTINCT
+           DATE_TRUNC('week', occurrence_start AT TIME ZONE 'America/New_York')::DATE AS week_start,
+           DATE_TRUNC('month', occurrence_start AT TIME ZONE 'America/New_York')::DATE AS month_start
+    FROM event_checkins
+    WHERE user_id = $1
+  ), week_groups AS (
+    SELECT week_start,
+           week_start - (ROW_NUMBER() OVER (ORDER BY week_start)::INTEGER * 7) AS streak_group
+    FROM checkin_periods
+  ), month_groups AS (
+    SELECT month_start,
+           month_start - (ROW_NUMBER() OVER (ORDER BY month_start)::INTEGER * INTERVAL '1 month') AS streak_group
+    FROM checkin_periods
+  ), weekly_streak AS (
+    SELECT COUNT(*)::INTEGER AS progress
+    FROM week_groups
+    WHERE streak_group = (
+      SELECT streak_group FROM week_groups ORDER BY week_start DESC LIMIT 1
+    )
+  ), monthly_streak AS (
+    SELECT COUNT(*)::INTEGER AS progress
+    FROM month_groups
+    WHERE streak_group = (
+      SELECT streak_group FROM month_groups ORDER BY month_start DESC LIMIT 1
+    )
+  )`;
+
 function shuffle<T>(items: T[]): T[] {
   const shuffled = [...items];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -1139,12 +1168,30 @@ export class PostgresStore implements Store {
       if (idea.rows[0].status !== 'published') {
         throw new StoreError('event_idea_not_found', 'Event idea not found.');
       }
-      await client.query(
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      const insertedVote = await client.query(
         `INSERT INTO event_idea_votes (idea_id, user_id)
          VALUES ($1, $2)
          ON CONFLICT (idea_id, user_id) DO NOTHING`,
         [ideaId, userId],
       );
+      if (insertedVote.rowCount) {
+        const voteCount = await client.query<QueryResultRow & { total: number }>(
+          `SELECT COUNT(DISTINCT vote.idea_id)::INTEGER AS total
+           FROM event_idea_votes vote
+           JOIN event_ideas published_idea ON published_idea.id = vote.idea_id
+           WHERE vote.user_id = $1 AND published_idea.published_at IS NOT NULL`,
+          [userId],
+        );
+        if (voteCount.rows[0].total >= 5) {
+          await client.query(
+            `INSERT INTO user_badges (user_id, badge_id, source_type, source_id)
+             VALUES ($1, 'community-ballot', 'event_idea', $2)
+             ON CONFLICT (user_id, badge_id) DO NOTHING`,
+            [userId, ideaId],
+          );
+        }
+      }
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
@@ -1783,6 +1830,7 @@ export class PostgresStore implements Store {
         );
       }
 
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
       const checkInId = randomUUID();
       const checkIn = await client.query(
         `INSERT INTO event_checkins
@@ -1843,7 +1891,7 @@ export class PostgresStore implements Store {
       progress: string | number;
       earned_at: Date | null;
     }>(
-      `WITH attendance AS (
+      `WITH ${eventCheckInStreakCtes}, attendance AS (
          SELECT COUNT(*)::INTEGER AS checkins,
                 COUNT(DISTINCT LOWER(event.tag))::INTEGER AS event_types
          FROM event_checkins checkin
@@ -1852,6 +1900,11 @@ export class PostgresStore implements Store {
        ), published_ideas AS (
          SELECT COUNT(*)::INTEGER AS published_count
          FROM event_ideas WHERE submitter_user_id = $1 AND status = 'published'
+       ), community_votes AS (
+         SELECT COUNT(DISTINCT vote.idea_id)::INTEGER AS vote_count
+         FROM event_idea_votes vote
+         JOIN event_ideas published_idea ON published_idea.id = vote.idea_id
+         WHERE vote.user_id = $1 AND published_idea.published_at IS NOT NULL
        )
        SELECT badge.id, badge.name, badge.description, badge.icon, badge.target,
               user_badge.awarded_at AS earned_at,
@@ -1861,11 +1914,17 @@ export class PostgresStore implements Store {
                 WHEN 'regular-10' THEN LEAST(attendance.checkins, badge.target)
                 WHEN 'event-explorer' THEN LEAST(attendance.event_types, badge.target)
                 WHEN 'community-voice' THEN LEAST(published_ideas.published_count, badge.target)
+                WHEN 'weekly-roots' THEN LEAST(weekly_streak.progress, badge.target)
+                WHEN 'steady-roots' THEN LEAST(monthly_streak.progress, badge.target)
+                WHEN 'community-ballot' THEN LEAST(community_votes.vote_count, badge.target)
                 ELSE 0
               END AS progress
        FROM badges badge
        CROSS JOIN attendance
        CROSS JOIN published_ideas
+       CROSS JOIN community_votes
+       CROSS JOIN weekly_streak
+       CROSS JOIN monthly_streak
        LEFT JOIN user_badges user_badge
          ON user_badge.badge_id = badge.id AND user_badge.user_id = $1
        ORDER BY badge.sort_order`,
@@ -1890,20 +1949,31 @@ export class PostgresStore implements Store {
     const stats = await client.query<QueryResultRow & {
       checkins: number;
       event_types: number;
+      weekly_streak: number;
+      monthly_streak: number;
     }>(
-      `SELECT COUNT(*)::INTEGER AS checkins,
-              COUNT(DISTINCT LOWER(event.tag))::INTEGER AS event_types
-       FROM event_checkins checkin
-       JOIN events event ON event.id = checkin.event_id
-       WHERE checkin.user_id = $1`,
+      `WITH ${eventCheckInStreakCtes}, attendance AS (
+         SELECT COUNT(*)::INTEGER AS checkins,
+                COUNT(DISTINCT LOWER(event.tag))::INTEGER AS event_types
+         FROM event_checkins checkin
+         JOIN events event ON event.id = checkin.event_id
+         WHERE checkin.user_id = $1
+       )
+       SELECT attendance.checkins, attendance.event_types,
+              weekly_streak.progress AS weekly_streak,
+              monthly_streak.progress AS monthly_streak
+       FROM attendance CROSS JOIN weekly_streak CROSS JOIN monthly_streak`,
       [userId],
     );
-    const { checkins, event_types: eventTypes } = stats.rows[0];
+    const { checkins, event_types: eventTypes, weekly_streak: weeklyStreak, monthly_streak: monthlyStreak } =
+      stats.rows[0];
     const badgeIds = [
       ...(checkins >= 1 ? ['first-event'] : []),
       ...(checkins >= 5 ? ['regular-5'] : []),
       ...(checkins >= 10 ? ['regular-10'] : []),
       ...(eventTypes >= 3 ? ['event-explorer'] : []),
+      ...(weeklyStreak >= 3 ? ['weekly-roots'] : []),
+      ...(monthlyStreak >= 3 ? ['steady-roots'] : []),
     ];
     if (badgeIds.length === 0) return [];
     const inserted = await client.query<QueryResultRow & { badge_id: string }>(

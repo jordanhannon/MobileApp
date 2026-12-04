@@ -49,30 +49,52 @@ const memoryBadges = [
   { id: 'regular-10', name: 'Community Pillar', description: 'Check in at ten Kava Grove events.', icon: '✨', target: 10 },
   { id: 'event-explorer', name: 'Event Explorer', description: 'Attend events across three different event types.', icon: '🌺', target: 3 },
   { id: 'community-voice', name: 'Community Voice', description: 'Have an event idea published for community voting.', icon: '💡', target: 1 },
+  { id: 'weekly-roots', name: 'Weekly Roots', description: 'Check in at least once during three consecutive Monday-start weeks.', icon: '🌿', target: 3 },
+  { id: 'steady-roots', name: 'Steady Roots', description: 'Check in at least once during three consecutive calendar months.', icon: '🪴', target: 3 },
+  { id: 'community-ballot', name: 'Community Ballot', description: 'Vote on five different event ideas that have been published.', icon: '🗳️', target: 5 },
 ] as const;
 
-function easternBracketCloseAt(occurrenceStart: string): number {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  const toParts = (date: Date) => Object.fromEntries(
-    formatter.formatToParts(date).map(part => [part.type, Number(part.value)]),
+const easternCalendarFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+function easternDateParts(date: Date): Record<string, number> {
+  return Object.fromEntries(
+    easternCalendarFormatter.formatToParts(date).map(part => [part.type, Number(part.value)]),
   ) as Record<string, number>;
-  const eventDate = toParts(new Date(occurrenceStart));
+}
+
+function checkInStreak(checkIns: MemoryCheckIn[], unit: 'week' | 'month'): number {
+  const periods = [...new Set(checkIns.map(checkIn => {
+    const localDate = easternDateParts(new Date(checkIn.occurrenceStart));
+    if (unit === 'month') return localDate.year * 12 + localDate.month - 1;
+    const localDay = Date.UTC(localDate.year, localDate.month - 1, localDate.day) / 86_400_000;
+    return Math.floor((localDay + 3) / 7);
+  }))].sort((left, right) => left - right);
+  let streak = 0;
+  for (let index = periods.length - 1; index >= 0; index -= 1) {
+    if (index < periods.length - 1 && periods[index] !== periods[index + 1] - 1) break;
+    streak += 1;
+  }
+  return streak;
+}
+
+function easternBracketCloseAt(occurrenceStart: string): number {
+  const eventDate = easternDateParts(new Date(occurrenceStart));
   const closeDate = new Date(Date.UTC(eventDate.year, eventDate.month - 1, eventDate.day + 1));
   const year = closeDate.getUTCFullYear();
   const month = closeDate.getUTCMonth() + 1;
   const day = closeDate.getUTCDate();
   const localCloseAsUtc = Date.UTC(year, month - 1, day, 2);
   const noonUtc = Date.UTC(year, month - 1, day, 12);
-  const noonLocal = toParts(new Date(noonUtc));
+  const noonLocal = easternDateParts(new Date(noonUtc));
   const noonAsUtc = Date.UTC(
     noonLocal.year,
     noonLocal.month - 1,
@@ -82,7 +104,7 @@ function easternBracketCloseAt(occurrenceStart: string): number {
     noonLocal.second,
   );
   const candidate = localCloseAsUtc - (noonAsUtc - noonUtc);
-  const candidateLocal = toParts(new Date(candidate));
+  const candidateLocal = easternDateParts(new Date(candidate));
   const candidateAsUtc = Date.UTC(
     candidateLocal.year,
     candidateLocal.month - 1,
@@ -479,6 +501,9 @@ class MemoryStore implements Store {
     const votes = this.eventIdeaVotes.get(ideaId) ?? new Set<string>();
     votes.add(userId);
     this.eventIdeaVotes.set(ideaId, votes);
+    const publishedVoteCount = [...this.eventIdeaVotes.entries()].filter(([votedIdeaId, voters]) =>
+      voters.has(userId) && Boolean(this.eventIdeas.get(votedIdeaId)?.publishedAt)).length;
+    if (publishedVoteCount >= 5) this.awardBadge(userId, 'community-ballot');
   }
 
   async removeEventIdeaVote(userId: string, ideaId: string): Promise<void> {
@@ -637,6 +662,10 @@ class MemoryStore implements Store {
       this.events.find(event => event.id === item.eventId)?.tag.toLowerCase()).filter(Boolean));
     const publishedIdeas = [...this.eventIdeas.values()]
       .filter(idea => idea.submitterId === userId && idea.status === 'published').length;
+    const publishedVotes = [...this.eventIdeaVotes.entries()].filter(([ideaId, voters]) =>
+      voters.has(userId) && Boolean(this.eventIdeas.get(ideaId)?.publishedAt)).length;
+    const weeklyStreak = checkInStreak(checkIns, 'week');
+    const monthlyStreak = checkInStreak(checkIns, 'month');
     const earned = this.userBadges.get(userId);
     return memoryBadges.map(badge => ({
       ...badge,
@@ -645,7 +674,10 @@ class MemoryStore implements Store {
           : badge.id === 'regular-5' || badge.id === 'regular-10' ? checkIns.length
             : badge.id === 'event-explorer' ? eventTypes.size
               : badge.id === 'community-voice' ? publishedIdeas
-                : 0,
+                : badge.id === 'weekly-roots' ? weeklyStreak
+                  : badge.id === 'steady-roots' ? monthlyStreak
+                    : badge.id === 'community-ballot' ? publishedVotes
+                      : 0,
         badge.target,
       ),
       earnedAt: earned?.get(badge.id) ?? null,
@@ -664,11 +696,15 @@ class MemoryStore implements Store {
     const checkIns = [...this.eventCheckIns.values()].filter(item => item.userId === userId);
     const eventTypes = new Set(checkIns.map(item =>
       this.events.find(event => event.id === item.eventId)?.tag.toLowerCase()).filter(Boolean));
+    const weeklyStreak = checkInStreak(checkIns, 'week');
+    const monthlyStreak = checkInStreak(checkIns, 'month');
     const candidates = [
       ...(checkIns.length >= 1 ? ['first-event'] : []),
       ...(checkIns.length >= 5 ? ['regular-5'] : []),
       ...(checkIns.length >= 10 ? ['regular-10'] : []),
       ...(eventTypes.size >= 3 ? ['event-explorer'] : []),
+      ...(weeklyStreak >= 3 ? ['weekly-roots'] : []),
+      ...(monthlyStreak >= 3 ? ['steady-roots'] : []),
     ];
     return candidates
       .filter(id => this.awardBadge(userId, id))
@@ -1932,6 +1968,28 @@ test('event ideas support role-gated review and private, reversible voting', asy
     url: `/api/ideas/${memberIdea.id}/vote`,
     headers: member.headers,
   })).statusCode, 409);
+
+  for (let index = 0; index < 5; index += 1) {
+    const idea = await submitIdea(member.headers, `Community ballot idea ${index + 1}`);
+    assert.equal((await app.inject({
+      method: 'POST',
+      url: `/api/admin/ideas/${idea.id}/publish`,
+      headers: admin.headers,
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: 'POST',
+      url: `/api/ideas/${idea.id}/vote`,
+      headers: member.headers,
+      payload: {},
+    })).statusCode, 200);
+  }
+  const ballotBadge = (await app.inject({
+    method: 'GET',
+    url: '/api/me/badges',
+    headers: member.headers,
+  })).json<{ badges: BadgeProgress[] }>().badges.find(badge => badge.id === 'community-ballot');
+  assert.equal(ballotBadge?.progress, 5);
+  assert.ok(ballotBadge?.earnedAt);
 });
 
 test('event check-ins enforce staff issuance, award points once, and unlock badges', async () => {
@@ -1947,6 +2005,25 @@ test('event check-ins enforce staff issuance, award points once, and unlock badg
   };
   store.events.push(event);
   const occurrenceStart = event.startsAt;
+  const localStart = easternDateParts(new Date(occurrenceStart));
+  const localDayStart = Date.UTC(localStart.year, localStart.month - 1, localStart.day);
+  const mondayOffset = (new Date(localDayStart).getUTCDay() + 6) % 7;
+  const weekStart = localDayStart - mondayOffset * 86_400_000;
+  const historicOccurrences = [
+    new Date(weekStart - 14 * 86_400_000 + 2 * 86_400_000 + 17 * 3_600_000).toISOString(),
+    new Date(weekStart - 7 * 86_400_000 + 2 * 86_400_000 + 17 * 3_600_000).toISOString(),
+    new Date(Date.UTC(localStart.year, localStart.month - 3, 15, 17)).toISOString(),
+    new Date(Date.UTC(localStart.year, localStart.month - 2, 15, 17)).toISOString(),
+  ];
+  historicOccurrences.forEach((historicOccurrence, index) => {
+    store.eventCheckIns.set(`history:${member.user.id}:${index}`, {
+      eventId: `${event.id}-history-${index}`,
+      occurrenceStart: historicOccurrence,
+      userId: member.user.id,
+      pointsAwarded: 0,
+      checkedInAt: historicOccurrence,
+    });
+  });
   const issueRequest = {
     method: 'POST' as const,
     url: `/api/admin/events/${event.id}/check-in-code`,
@@ -1978,7 +2055,9 @@ test('event check-ins enforce staff issuance, award points once, and unlock badg
     assert.equal(firstResult.attendancePoints, 25);
     assert.equal(firstResult.balance, 25);
     assert.equal(firstResult.alreadyApplied, false);
-    assert.deepEqual(firstResult.badgesAwarded.map(badge => badge.id), ['first-event']);
+    assert.deepEqual(firstResult.badgesAwarded.map(badge => badge.id), [
+      'first-event', 'regular-5', 'weekly-roots', 'steady-roots',
+    ]);
 
     const refreshed = await app.inject({ ...issueRequest, headers: staff.headers });
     assert.equal(refreshed.statusCode, 200);
@@ -2009,6 +2088,11 @@ test('event check-ins enforce staff issuance, award points once, and unlock badg
     assert.equal(badges.statusCode, 200);
     assert.ok(badges.json<{ badges: BadgeProgress[] }>().badges
       .find(badge => badge.id === 'first-event')?.earnedAt);
+    for (const badgeId of ['weekly-roots', 'steady-roots']) {
+      const badge = badges.json<{ badges: BadgeProgress[] }>().badges.find(item => item.id === badgeId);
+      assert.equal(badge?.progress, 3);
+      assert.ok(badge?.earnedAt);
+    }
 
     const storedCode = store.eventCheckInCodes.get(refreshedCode.token);
     assert.ok(storedCode);
@@ -2021,6 +2105,10 @@ test('event check-ins enforce staff issuance, award points once, and unlock badg
     });
     assert.equal(expiredCheckIn.statusCode, 400);
   } finally {
+    for (const [key, checkIn] of store.eventCheckIns) {
+      if (checkIn.userId === member.user.id) store.eventCheckIns.delete(key);
+    }
+    store.userBadges.delete(member.user.id);
     store.events.splice(store.events.indexOf(event), 1);
   }
 });
