@@ -182,10 +182,11 @@ function FinalConnector({
 }
 
 function BracketMatchCard({
-  match, isManager, pending, onChooseWinner,
+  match, isManager, isOpen, pending, onChooseWinner,
 }: {
   match: TournamentBracket['rounds'][number][number];
   isManager: boolean;
+  isOpen: boolean;
   pending: boolean;
   onChooseWinner: (matchId: string, winnerEntrantId: string) => void;
 }) {
@@ -206,12 +207,15 @@ function BracketMatchCard({
             {winner ? <Text style={styles.winnerMark}>✓</Text> : null}
           </>
         );
-        if (isManager && player && match.playerOne && match.playerTwo && !match.winnerEntrantId) {
+        if (isManager && isOpen && player && match.playerOne && match.playerTwo) {
           return (
             <Pressable
               key={player.entrantId}
               accessibilityRole="button"
-              accessibilityLabel={`Advance ${player.name}`}
+              accessibilityLabel={`Choose ${player.name} as winner`}
+              accessibilityHint={winner
+                ? 'This player is currently selected. Choose the opponent to correct the result.'
+                : 'Select this player as the winner.'}
               disabled={pending}
               onPress={() => onChooseWinner(match.id, player.entrantId)}
               style={[...rowStyle, pending && styles.disabled]}
@@ -356,6 +360,7 @@ function BracketTree({
               <BracketMatchCard
                 match={match}
                 isManager={isManager}
+                isOpen={bracket.status === 'drawn'}
                 pending={pending}
                 onChooseWinner={onChooseWinner}
               />
@@ -520,13 +525,16 @@ export default function TournamentBrackets({ account }: { account: Account }) {
     setError('');
     setNotice('');
     try {
+      const previousWinner = bracket?.rounds.flat().find(match => match.id === matchId)?.winnerEntrantId;
       setBracket(await recordBracketWinner(
         selectedEvent.id,
         selectedEvent.occurrenceStart,
         matchId,
         winnerEntrantId,
       ));
-      setNotice('Result recorded; player advanced.');
+      setNotice(previousWinner && previousWinner !== winnerEntrantId
+        ? 'Winner corrected; downstream matches were updated.'
+        : 'Result recorded; player advanced.');
       setEvents(await fetchEvents());
     } catch (caught) {
       console.error('Unable to record the bracket winner.', caught);
@@ -564,12 +572,17 @@ export default function TournamentBrackets({ account }: { account: Account }) {
               ) : bracket.status !== 'not_started' ? (
                 <Text style={styles.muted}>
                   {bracket.participantCount} bracket participant(s)
-                  {bracket.status === 'completed' ? ' · Tournament complete' : ' · Draw is set'}
+                  {bracket.status === 'completed' ? ' · Bracket closed' : ' · Draw is set'}
                 </Text>
               ) : bracket.participantCount === 0 ? (
                 <Text style={styles.muted}>No participants registered before RSVPs closed.</Text>
               ) : (
                 <Text style={styles.muted}>The randomized bracket is being prepared.</Text>
+              )}
+              {bracket.status === 'drawn' && (
+                <Text style={styles.muted}>
+                  Results stay editable until 2:00 AM Eastern the day after the event. Choose another player to correct a result.
+                </Text>
               )}
               {isManager && beforeCutoff && (
                 <View style={styles.guestPanel}>

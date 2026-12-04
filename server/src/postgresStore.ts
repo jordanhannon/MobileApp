@@ -133,6 +133,11 @@ type BracketMatchDraft = {
   nextSlot: 'one' | 'two' | null;
 };
 
+function bracketResultsCloseAtSql(occurrenceStartSql: string): string {
+  return `(((${occurrenceStartSql} AT TIME ZONE 'America/New_York')::DATE + 1) + TIME '02:00')
+          AT TIME ZONE 'America/New_York'`;
+}
+
 function shuffle<T>(items: T[]): T[] {
   const shuffled = [...items];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -2120,6 +2125,12 @@ export class PostgresStore implements Store {
     for (const row of result.rows) {
       await this.drawEventBracket(null, row.event_id, row.occurrence_start.toISOString());
     }
+    await this.pool.query(
+      `UPDATE tournament_brackets
+       SET status = 'completed'
+       WHERE status = 'drawn'
+         AND ${bracketResultsCloseAtSql('occurrence_start')} <= NOW()`,
+    );
   }
 
   async getEventBracket(eventId: string, occurrenceStart: string): Promise<TournamentBracket> {
@@ -2155,7 +2166,7 @@ export class PostgresStore implements Store {
         [eventId, occurrenceStart],
       ),
       this.pool.query<QueryResultRow & { passed: boolean }>(
-        'SELECT $1::TIMESTAMPTZ <= NOW() AS passed',
+        `SELECT $1::TIMESTAMPTZ <= NOW() AS passed`,
         [occurrenceStart],
       ),
     ]);
@@ -2298,7 +2309,7 @@ export class PostgresStore implements Store {
              (event_id, occurrence_start, status, created_by, champion_entrant_id, draw_source)
            VALUES ($1, $2, $3, $4, $5, $6)`,
           [
-            eventId, occurrenceStart, entrantIds.length === 1 ? 'completed' : 'drawn',
+            eventId, occurrenceStart, 'drawn',
             actorId, championId, actorId === null ? 'system' : 'staff',
           ],
         );
@@ -2509,34 +2520,43 @@ export class PostgresStore implements Store {
       );
       const bracket = bracketResult.rows[0];
       if (!bracket) throw new StoreError('bracket_not_found', 'The bracket has not been drawn.');
+      const closeResult = await client.query<QueryResultRow & { closed: boolean }>(
+        `SELECT ${bracketResultsCloseAtSql('$1::TIMESTAMPTZ')} <= clock_timestamp() AS closed`,
+        [occurrenceStart],
+      );
+      if (bracket.status === 'completed' || closeResult.rows[0].closed) {
+        throw new StoreError('bracket_completed_conflict', 'The bracket is closed at 2:00 AM Eastern the day after the event.');
+      }
 
       const matchResult = await client.query<QueryResultRow & {
+        id: string;
+        round_number: number;
+        match_number: number;
         player_one_entrant_id: string | null;
         player_two_entrant_id: string | null;
         winner_entrant_id: string | null;
         next_match_id: string | null;
         next_slot: 'one' | 'two' | null;
       }>(
-        `SELECT player_one_entrant_id, player_two_entrant_id, winner_entrant_id, next_match_id, next_slot
+        `SELECT id, round_number, match_number,
+                player_one_entrant_id, player_two_entrant_id, winner_entrant_id,
+                next_match_id, next_slot
          FROM tournament_bracket_matches
-         WHERE id = $1 AND event_id = $2 AND occurrence_start = $3
-         FOR UPDATE`,
-        [matchId, eventId, occurrenceStart],
+        WHERE event_id = $1 AND occurrence_start = $2
+        ORDER BY round_number, match_number
+        FOR UPDATE`,
+        [eventId, occurrenceStart],
       );
-      const match = matchResult.rows[0];
+      const matches = matchResult.rows;
+      const matchesById = new Map(matches.map(item => [item.id, item]));
+      const match = matchesById.get(matchId);
       if (!match) throw new StoreError('bracket_match_not_found', 'Bracket match not found.');
       if (match.winner_entrant_id !== winnerEntrantId) {
-        if (bracket.status === 'completed') {
-          throw new StoreError('bracket_completed_conflict', 'The bracket is already complete.');
-        }
         if (!match.player_one_entrant_id || !match.player_two_entrant_id) {
           throw new StoreError('bracket_match_not_ready_conflict', 'Both players must be known before recording a winner.');
         }
         if (winnerEntrantId !== match.player_one_entrant_id && winnerEntrantId !== match.player_two_entrant_id) {
           throw new StoreError('bracket_winner_invalid', 'The winner must be one of the players in this match.');
-        }
-        if (match.winner_entrant_id) {
-          throw new StoreError('bracket_match_completed_conflict', 'This match already has a recorded winner.');
         }
 
         await client.query(
@@ -2545,33 +2565,53 @@ export class PostgresStore implements Store {
            WHERE id = $1 AND event_id = $2 AND occurrence_start = $3`,
           [matchId, eventId, occurrenceStart, winnerEntrantId],
         );
-        if (match.next_match_id && match.next_slot) {
-          const column = match.next_slot === 'one' ? 'player_one_entrant_id' : 'player_two_entrant_id';
-          const advanceResult = await client.query(
-            `UPDATE tournament_bracket_matches
-             SET ${column} = $4
-             WHERE id = $1 AND event_id = $2 AND occurrence_start = $3
-               AND (${column} IS NULL OR ${column} = $4)`,
-            [match.next_match_id, eventId, occurrenceStart, winnerEntrantId],
-          );
-          if (!advanceResult.rowCount) {
-            throw new StoreError('bracket_advancement_conflict', 'The winner could not be advanced to the next round.');
+        const previousWinnerEntrantId = match.winner_entrant_id;
+        match.winner_entrant_id = winnerEntrantId;
+        let advancingMatch = match;
+        while (advancingMatch.next_match_id && advancingMatch.next_slot) {
+          const nextMatch = matchesById.get(advancingMatch.next_match_id);
+          if (!nextMatch) {
+            throw new StoreError('bracket_advancement_conflict', 'The next bracket match could not be found.');
           }
-        } else {
+          const column = advancingMatch.next_slot === 'one'
+            ? 'player_one_entrant_id'
+            : 'player_two_entrant_id';
+          const currentEntrantId = advancingMatch.next_slot === 'one'
+            ? nextMatch.player_one_entrant_id
+            : nextMatch.player_two_entrant_id;
+          if (currentEntrantId === advancingMatch.winner_entrant_id) break;
+          if (advancingMatch.next_slot === 'one') {
+            nextMatch.player_one_entrant_id = advancingMatch.winner_entrant_id;
+          } else {
+            nextMatch.player_two_entrant_id = advancingMatch.winner_entrant_id;
+          }
+          nextMatch.winner_entrant_id = null;
           await client.query(
-            `UPDATE tournament_brackets
-             SET status = 'completed', champion_entrant_id = $3
-             WHERE event_id = $1 AND occurrence_start = $2`,
-            [eventId, occurrenceStart, winnerEntrantId],
+            `UPDATE tournament_bracket_matches
+             SET ${column} = $4, winner_entrant_id = NULL
+             WHERE id = $1 AND event_id = $2 AND occurrence_start = $3`,
+            [nextMatch.id, eventId, occurrenceStart, advancingMatch.winner_entrant_id],
           );
+          advancingMatch = nextMatch;
         }
+        const finalMatch = matches.reduce((latest, candidate) =>
+          candidate.round_number > latest.round_number ||
+          (candidate.round_number === latest.round_number && candidate.match_number > latest.match_number)
+            ? candidate
+            : latest);
+        await client.query(
+          `UPDATE tournament_brackets
+           SET champion_entrant_id = $3
+           WHERE event_id = $1 AND occurrence_start = $2`,
+          [eventId, occurrenceStart, finalMatch.winner_entrant_id],
+        );
         await this.writeAudit(
           client,
           actorId,
           'tournament.match_winner',
           'bracket_match',
           matchId,
-          { winnerEntrantId },
+          { winnerEntrantId, previousWinnerEntrantId },
         );
       }
       await client.query('COMMIT');

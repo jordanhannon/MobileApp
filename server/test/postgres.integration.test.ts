@@ -22,6 +22,7 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
   const pastEventId = `past-${userId.slice(0, 8)}`;
   const monthlyEventId = `monthly-${userId.slice(0, 8)}`;
   const bracketEventId = `bracket-${userId.slice(0, 8)}`;
+  const expiredBracketEventId = `expired-bracket-${userId.slice(0, 8)}`;
   const reminderEventId = `reminder-${userId.slice(0, 8)}`;
   const checkInEventId = `checkin-${userId.slice(0, 8)}`;
   const rewardId = `integration-${userId.slice(0, 8)}`;
@@ -477,11 +478,67 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
     const completed = await store.recordBracketWinner(
       adminId, bracketEventId, bracketOccurrence, finalMatch.id, finalMatch.playerTwo.entrantId,
     );
-    assert.equal(completed.status, 'completed');
+    assert.equal(completed.status, 'drawn');
     assert.equal(completed.championEntrantId, finalMatch.playerTwo.entrantId);
-    assert.equal((await store.drawEventBracket(adminId, bracketEventId, bracketOccurrence)).status, 'completed');
+    const correctedFinal = await store.recordBracketWinner(
+      adminId, bracketEventId, bracketOccurrence, finalMatch.id, finalMatch.playerOne.entrantId,
+    );
+    assert.equal(correctedFinal.status, 'drawn');
+    assert.equal(correctedFinal.championEntrantId, finalMatch.playerOne.entrantId);
+
+    const alternateGuestWinner = guestMatch.playerOne?.entrantId === guest.id
+      ? guestMatch.playerTwo?.entrantId
+      : guestMatch.playerOne?.entrantId;
+    assert.ok(alternateGuestWinner);
+    const correctedSemifinal = await store.recordBracketWinner(
+      adminId, bracketEventId, bracketOccurrence, guestMatch.id, alternateGuestWinner,
+    );
+    assert.equal(correctedSemifinal.status, 'drawn');
+    assert.equal(correctedSemifinal.rounds[1][0].winnerEntrantId, null);
+    assert.equal(correctedSemifinal.championEntrantId, null);
+    const repickedFinal = correctedSemifinal.rounds[1][0];
+    assert.ok(repickedFinal.playerOne);
+    const correctedAgain = await store.recordBracketWinner(
+      adminId, bracketEventId, bracketOccurrence, repickedFinal.id, repickedFinal.playerOne.entrantId,
+    );
+    assert.equal(correctedAgain.status, 'drawn');
+    assert.equal(correctedAgain.championEntrantId, repickedFinal.playerOne.entrantId);
+    assert.equal((await store.drawEventBracket(adminId, bracketEventId, bracketOccurrence)).status, 'drawn');
     assert.equal((await store.listEvents(userId)).some(item =>
-      item.id === bracketEventId && item.occurrenceStart === bracketOccurrence), false);
+      item.id === bracketEventId && item.occurrenceStart === bracketOccurrence && item.bracketStatus === 'drawn'), true);
+
+    const expiredOccurrence = new Date(Date.now() - 48 * 60 * 60_000).toISOString();
+    await store.createEvent(adminId, {
+      id: expiredBracketEventId,
+      title: 'Expired Integration Bracket',
+      startsAt: expiredOccurrence,
+      description: 'Following-day bracket closure test.',
+      tag: 'TEST',
+      capacity: null,
+      attendancePoints: 10,
+      rsvpOpen: true,
+      bracketEnabled: true,
+      recurrence: 'none',
+      recurrenceUntil: null,
+    });
+    await pool.query(
+      `INSERT INTO event_rsvps (event_id, occurrence_start, user_id)
+       VALUES ($1, $2, $3)`,
+      [expiredBracketEventId, expiredOccurrence, userId],
+    );
+    await store.finalizeDueBrackets();
+    const expiredBracket = await store.getEventBracket(expiredBracketEventId, expiredOccurrence);
+    assert.equal(expiredBracket.status, 'completed');
+    await assert.rejects(
+      () => store.recordBracketWinner(
+        adminId,
+        expiredBracketEventId,
+        expiredOccurrence,
+        randomUUID(),
+        userId,
+      ),
+      { code: 'bracket_completed_conflict' },
+    );
 
     const nextOccurrenceResult = await pool.query<{ occurrence_start: Date }>(
       `SELECT (
@@ -566,10 +623,17 @@ test('PostgreSQL persists auth, roles, reporting, RSVPs, audited management, and
       'DELETE FROM admin_audit_log WHERE target_type = $1 AND target_id LIKE $2',
       ['event_occurrence', `${bracketEventId}:%`],
     );
+    await pool.query(
+      'DELETE FROM admin_audit_log WHERE target_type = $1 AND target_id LIKE $2',
+      ['event_occurrence', `${expiredBracketEventId}:%`],
+    );
     await pool.query('DELETE FROM tournament_brackets WHERE event_id = $1', [bracketEventId]);
+    await pool.query('DELETE FROM tournament_brackets WHERE event_id = $1', [expiredBracketEventId]);
     await pool.query('DELETE FROM event_bracket_guests WHERE event_id = $1', [bracketEventId]);
     await pool.query('DELETE FROM event_rsvps WHERE event_id = $1', [bracketEventId]);
+    await pool.query('DELETE FROM event_rsvps WHERE event_id = $1', [expiredBracketEventId]);
     await pool.query('DELETE FROM events WHERE id = $1', [bracketEventId]);
+    await pool.query('DELETE FROM events WHERE id = $1', [expiredBracketEventId]);
     await pool.query('DELETE FROM event_rsvps WHERE event_id = $1', [eventId]);
     await pool.query('DELETE FROM events WHERE id = $1', [eventId]);
     await pool.query('DELETE FROM event_rsvps WHERE event_id = $1', [reminderEventId]);

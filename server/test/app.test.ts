@@ -51,6 +51,49 @@ const memoryBadges = [
   { id: 'community-voice', name: 'Community Voice', description: 'Have an event idea published for community voting.', icon: '💡', target: 1 },
 ] as const;
 
+function easternBracketCloseAt(occurrenceStart: string): number {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const toParts = (date: Date) => Object.fromEntries(
+    formatter.formatToParts(date).map(part => [part.type, Number(part.value)]),
+  ) as Record<string, number>;
+  const eventDate = toParts(new Date(occurrenceStart));
+  const closeDate = new Date(Date.UTC(eventDate.year, eventDate.month - 1, eventDate.day + 1));
+  const year = closeDate.getUTCFullYear();
+  const month = closeDate.getUTCMonth() + 1;
+  const day = closeDate.getUTCDate();
+  const localCloseAsUtc = Date.UTC(year, month - 1, day, 2);
+  const noonUtc = Date.UTC(year, month - 1, day, 12);
+  const noonLocal = toParts(new Date(noonUtc));
+  const noonAsUtc = Date.UTC(
+    noonLocal.year,
+    noonLocal.month - 1,
+    noonLocal.day,
+    noonLocal.hour,
+    noonLocal.minute,
+    noonLocal.second,
+  );
+  const candidate = localCloseAsUtc - (noonAsUtc - noonUtc);
+  const candidateLocal = toParts(new Date(candidate));
+  const candidateAsUtc = Date.UTC(
+    candidateLocal.year,
+    candidateLocal.month - 1,
+    candidateLocal.day,
+    candidateLocal.hour,
+    candidateLocal.minute,
+    candidateLocal.second,
+  );
+  return candidate + localCloseAsUtc - candidateAsUtc;
+}
+
 class MemoryStore implements Store {
   readonly users = new Map<string, UserRecord>();
   readonly socialNonces = new Map<string, { expiresAt: Date; consumed: boolean }>();
@@ -704,6 +747,11 @@ class MemoryStore implements Store {
       if ((this.rsvps.get(key)?.size ?? 0) + (this.guests.get(key)?.length ?? 0) === 0) continue;
       if (!this.brackets.has(key)) await this.drawEventBracket(null, event.id, occurrenceStart);
     }
+    for (const [key, bracket] of this.brackets) {
+      if (bracket.status === 'drawn' && Date.now() >= easternBracketCloseAt(bracket.occurrenceStart)) {
+        this.brackets.set(key, { ...bracket, status: 'completed' });
+      }
+    }
   }
 
   async drawEventBracket(
@@ -734,7 +782,7 @@ class MemoryStore implements Store {
     const bracket: TournamentBracket = {
       ...current,
       participantCount: entrants.length,
-      status: entrants.length === 1 ? 'completed' : 'drawn',
+      status: 'drawn',
       randomizedAt: new Date().toISOString(),
       entrants,
       championEntrantId: entrants.length === 1 ? entrants[0].entrantId : null,
@@ -797,7 +845,10 @@ class MemoryStore implements Store {
     winnerEntrantId: string,
   ): Promise<TournamentBracket> {
     const current = await this.getEventBracket(eventId, occurrenceStart);
-    const bracket = { ...current, status: 'completed' as const, championEntrantId: winnerEntrantId };
+    if (current.status === 'completed' || Date.now() >= easternBracketCloseAt(occurrenceStart)) {
+      throw new StoreError('bracket_completed_conflict', 'The bracket is already closed.');
+    }
+    const bracket = { ...current, status: 'drawn' as const, championEntrantId: winnerEntrantId };
     this.brackets.set(`${eventId}:${occurrenceStart}`, bracket);
     this.audit.push({ actorId, action: 'tournament.match_winner', targetId: `${eventId}:${occurrenceStart}` });
     return bracket;
@@ -1411,6 +1462,26 @@ test('staff and admin routes enforce roles, return limited data, and audit privi
   const visibleBracket = finalizedBracket.json<{ bracket: TournamentBracket }>().bracket;
   assert.equal(visibleBracket.status, 'drawn');
   assert.deepEqual(visibleBracket.entrants.map(entrant => entrant.name).sort(), ['Guest Player', 'RBAC Member']);
+  const correctionMatchId = randomUUID();
+  const firstWinnerId = visibleBracket.entrants[0].entrantId;
+  const correctedWinnerId = visibleBracket.entrants[1].entrantId;
+  const firstResult = await app.inject({
+    method: 'POST',
+    url: `/api/admin/events/tasting/bracket/matches/${correctionMatchId}/winner`,
+    headers: staffAuth,
+    payload: { occurrenceStart: closedOccurrence, winnerEntrantId: firstWinnerId },
+  });
+  assert.equal(firstResult.statusCode, 200);
+  assert.equal(firstResult.json<{ bracket: TournamentBracket }>().bracket.status, 'drawn');
+  const correctedResult = await app.inject({
+    method: 'POST',
+    url: `/api/admin/events/tasting/bracket/matches/${correctionMatchId}/winner`,
+    headers: staffAuth,
+    payload: { occurrenceStart: closedOccurrence, winnerEntrantId: correctedWinnerId },
+  });
+  assert.equal(correctedResult.statusCode, 200);
+  assert.equal(correctedResult.json<{ bracket: TournamentBracket }>().bracket.status, 'drawn');
+  assert.equal(correctedResult.json<{ bracket: TournamentBracket }>().bracket.championEntrantId, correctedWinnerId);
   const bracketDraw = await app.inject({
     method: 'POST',
     url: '/api/admin/events/tasting/bracket/draw',
@@ -1419,6 +1490,28 @@ test('staff and admin routes enforce roles, return limited data, and audit privi
   });
   assert.equal(bracketDraw.statusCode, 200);
   assert.equal(bracketDraw.json<{ bracket: TournamentBracket }>().bracket.status, 'drawn');
+  const expiredOccurrence = new Date(Date.now() - 48 * 60 * 60_000).toISOString();
+  const closedRsvps = store.rsvps.get(`tasting:${closedOccurrence}`);
+  const closedGuests = store.guests.get(`tasting:${closedOccurrence}`);
+  store.rsvps.delete(`tasting:${closedOccurrence}`);
+  store.guests.delete(`tasting:${closedOccurrence}`);
+  store.rsvps.set(`tasting:${expiredOccurrence}`, closedRsvps ?? new Set());
+  store.guests.set(`tasting:${expiredOccurrence}`, closedGuests ?? []);
+  store.events[0].startsAt = expiredOccurrence;
+  const expiredBracket = await app.inject({
+    method: 'GET',
+    url: `/api/events/tasting/bracket?occurrenceStart=${encodeURIComponent(expiredOccurrence)}`,
+    headers: memberAuth,
+  });
+  assert.equal(expiredBracket.statusCode, 200);
+  assert.equal(expiredBracket.json<{ bracket: TournamentBracket }>().bracket.status, 'completed');
+  const lateCorrection = await app.inject({
+    method: 'POST',
+    url: `/api/admin/events/tasting/bracket/matches/${correctionMatchId}/winner`,
+    headers: staffAuth,
+    payload: { occurrenceStart: expiredOccurrence, winnerEntrantId: firstWinnerId },
+  });
+  assert.equal(lateCorrection.statusCode, 409);
   assert.equal((await app.inject({ method: 'GET', url: '/api/admin/events', headers: staffAuth })).statusCode, 200);
   assert.equal((await app.inject({ method: 'GET', url: '/api/admin/events', headers: memberAuth })).statusCode, 403);
 

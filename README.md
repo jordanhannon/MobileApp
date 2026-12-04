@@ -188,11 +188,13 @@ migration first with `npm run migrate --prefix server`.
 - Before the cutoff, members see the event time, cutoff/countdown, and participant
   count only; entrant names and matchups remain hidden. Staff and admins can add
   or remove guest names before the cutoff. Once drawn, the active bracket remains
-  visible until staff records all winners and the tournament completes, then the
-  Bracket tab automatically selects the next upcoming enabled occurrence. Guest
-  players use stable entrant IDs and can advance through matches without app
-  accounts. Because the configured cutoff is event start, members see the draw
-  when the event begins rather than in advance.
+  visible until 2:00 AM Eastern on the following calendar day. Staff can correct
+  a result during that window by selecting the other player; dependent later
+  matches are reset as needed. After the deadline, the Bracket tab automatically
+  selects the next upcoming enabled occurrence. Guest players use stable entrant
+  IDs and can advance through matches without app accounts. Because the configured
+  cutoff is event start, members see the draw when the event begins rather than
+  in advance.
 - To provision the first admin, connect to PostgreSQL with an authorized
   database administrator and promote a verified account:
 
