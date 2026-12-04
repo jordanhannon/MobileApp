@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { Account, ApiError } from './auth';
 import {
@@ -47,14 +47,14 @@ function isByeMatch(match: TournamentBracket['rounds'][number][number], roundInd
   return roundIndex === 0 && Boolean(match.playerOne) !== Boolean(match.playerTwo);
 }
 
-function getMatchPlacements(rounds: TournamentBracket['rounds'], singleSided: boolean): {
+function getMatchPlacements(rounds: TournamentBracket['rounds']): {
   placements: Map<string, MatchPlacement>;
   width: number;
   height: number;
   finalRoundIndex: number;
 } {
   const finalRoundIndex = rounds.length - 1;
-  const width = finalRoundIndex * (singleSided ? ROUND_STRIDE : 2 * ROUND_STRIDE) + MATCH_WIDTH;
+  const width = finalRoundIndex * ROUND_STRIDE + MATCH_WIDTH;
   const centers = new Map<string, number>();
   const finalMatch = rounds[finalRoundIndex][0];
   centers.set(finalMatch.id, 0);
@@ -91,18 +91,10 @@ function getMatchPlacements(rounds: TournamentBracket['rounds'], singleSided: bo
   const height = maxCenter - minCenter + SLOT_HEIGHT;
   const placements = new Map<string, MatchPlacement>();
   rounds.forEach((round, roundIndex) => {
-    round.forEach((match, matchIndex) => {
+    round.forEach(match => {
       const centerY = centers.get(match.id);
       if (centerY === undefined) return;
-      const midpoint = round.length / 2;
-      const x = singleSided
-        ? roundIndex * ROUND_STRIDE
-        : roundIndex === finalRoundIndex
-          ? finalRoundIndex * ROUND_STRIDE
-          : matchIndex < midpoint
-            ? roundIndex * ROUND_STRIDE
-            : (finalRoundIndex * 2 - roundIndex) * ROUND_STRIDE;
-      placements.set(match.id, { x, centerY: centerY + verticalOffset });
+      placements.set(match.id, { x: roundIndex * ROUND_STRIDE, centerY: centerY + verticalOffset });
     });
   });
 
@@ -242,12 +234,11 @@ function BracketMatchCard({
 }
 
 function BracketTree({
-  bracket, isManager, pending, singleSided, onChooseWinner,
+  bracket, isManager, pending, onChooseWinner,
 }: {
   bracket: TournamentBracket;
   isManager: boolean;
   pending: boolean;
-  singleSided: boolean;
   onChooseWinner: (matchId: string, winnerEntrantId: string) => void;
 }) {
   const styles = useBracketStyles();
@@ -262,7 +253,7 @@ function BracketTree({
     ) : null;
   }
 
-  const { placements, width, height, finalRoundIndex } = getMatchPlacements(bracket.rounds, singleSided);
+  const { placements, width, height, finalRoundIndex } = getMatchPlacements(bracket.rounds);
   const finalMatch = bracket.rounds[finalRoundIndex][0];
   const finalPlacement = placements.get(finalMatch.id);
   const canvasHeight = HEADER_HEIGHT + height + (bracket.championEntrantId ? 66 : 12);
@@ -278,7 +269,6 @@ function BracketTree({
       if (!firstMatch || !secondMatch || !parentPlacement) return;
       const firstIsBye = isByeMatch(firstMatch, roundIndex);
       const secondIsBye = isByeMatch(secondMatch, roundIndex);
-      const side = singleSided || parentIndex < parents.length / 2 ? 'left' : 'right';
       if (firstIsBye && secondIsBye) return;
       if (firstIsBye || secondIsBye) {
         const child = firstIsBye ? secondMatch : firstMatch;
@@ -289,7 +279,7 @@ function BracketTree({
             key={`connector-${roundIndex}-${parent.matchNumber}`}
             child={placement}
             parent={parentPlacement}
-            side={side}
+            side="left"
           />,
         );
         return;
@@ -303,7 +293,7 @@ function BracketTree({
           first={first}
           second={second}
           parent={parentPlacement}
-          side={side}
+          side="left"
         />,
       );
     });
@@ -322,7 +312,7 @@ function BracketTree({
           finalX={finalPlacement.x}
           finalY={finalPlacement.centerY}
           playerIndex={playerIndex}
-          side={singleSided || playerIndex === 0 ? 'left' : 'right'}
+          side="left"
         />,
       );
     });
@@ -388,7 +378,6 @@ function BracketTree({
 export default function TournamentBrackets({ account }: { account: Account }) {
   const { colors } = useAppTheme();
   const styles = useBracketStyles();
-  const { width: screenWidth } = useWindowDimensions();
   const [events, setEvents] = useState<AppEvent[]>([]);
   const [bracket, setBracket] = useState<TournamentBracket | null>(null);
   const [loading, setLoading] = useState(true);
@@ -624,7 +613,6 @@ export default function TournamentBrackets({ account }: { account: Account }) {
                 bracket={bracket}
                 isManager={isManager}
                 pending={pending}
-                singleSided={screenWidth < 600}
                 onChooseWinner={(matchId, winnerEntrantId) => void chooseWinner(matchId, winnerEntrantId)}
               />
             </>
