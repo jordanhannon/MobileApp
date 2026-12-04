@@ -13,6 +13,7 @@ import {
 } from './adminApi';
 import { fetchEvents, fetchEventsForMonth, type AppEvent } from './eventsApi';
 import { createCheckInCode, type EventCheckInCode } from './checkInApi';
+import { fetchStaffEventIdeas } from './eventIdeasApi';
 import { useAppTheme } from './theme';
 import StaffAnnouncements from './StaffAnnouncements';
 import StaffIdeas from './StaffIdeas';
@@ -70,6 +71,7 @@ export default function StaffDashboard({ account }: { account: Account }) {
   const [attendeeTotal, setAttendeeTotal] = useState(0);
   const [managedEvents, setManagedEvents] = useState<ManagedEvent[]>([]);
   const [managedRewards, setManagedRewards] = useState<ManagedReward[]>([]);
+  const [pendingIdeaCount, setPendingIdeaCount] = useState(0);
   const [editingEventId, setEditingEventId] = useState('');
   const [eventDraft, setEventDraft] = useState<EventDraft>(emptyEvent);
   const [editingRewardId, setEditingRewardId] = useState('');
@@ -96,6 +98,25 @@ export default function StaffDashboard({ account }: { account: Account }) {
       .catch(caught => { if (active) showError(caught, 'Unable to load the points summary.'); })
       .finally(() => { if (active) setPending(false); });
     return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function refreshPendingIdeaCount() {
+      try {
+        const ideas = await fetchStaffEventIdeas();
+        if (active) setPendingIdeaCount(ideas.filter(idea => idea.status === 'pending').length);
+      } catch (caught) {
+        if (active) showError(caught, 'Unable to load pending event idea count.');
+      }
+    }
+
+    void refreshPendingIdeaCount();
+    const interval = setInterval(() => void refreshPendingIdeaCount(), 30_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
@@ -361,15 +382,24 @@ export default function StaffDashboard({ account }: { account: Account }) {
     <View style={styles.container}>
       <View style={styles.sectionBar}>
         {sections.map(item => (
-          <Pressable
-            key={item}
-            accessibilityRole="button"
-            accessibilityState={{ selected: section === item }}
-            onPress={() => { setSection(item); setError(''); setNotice(''); }}
-            style={[styles.sectionButton, section === item && styles.sectionButtonActive]}
-          >
-            <Text style={[styles.sectionButtonText, section === item && styles.sectionButtonTextActive]}>{item}</Text>
-          </Pressable>
+          <View key={item} style={styles.sectionButtonWrapper}>
+            <Pressable
+              accessibilityLabel={item === 'Ideas' && pendingIdeaCount > 0
+                ? `Ideas, ${pendingIdeaCount} pending review`
+                : item}
+              accessibilityRole="button"
+              accessibilityState={{ selected: section === item }}
+              onPress={() => { setSection(item); setError(''); setNotice(''); }}
+              style={[styles.sectionButton, section === item && styles.sectionButtonActive]}
+            >
+              <Text style={[styles.sectionButtonText, section === item && styles.sectionButtonTextActive]}>{item}</Text>
+            </Pressable>
+            {item === 'Ideas' && pendingIdeaCount > 0 && (
+              <View pointerEvents="none" style={styles.reviewBadge}>
+                <Text style={styles.reviewBadgeText}>{pendingIdeaCount}</Text>
+              </View>
+            )}
+          </View>
         ))}
       </View>
       {error !== '' && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
@@ -665,7 +695,7 @@ export default function StaffDashboard({ account }: { account: Account }) {
         </>
       )}
       {section === 'Announcements' && <StaffAnnouncements />}
-      {section === 'Ideas' && <StaffIdeas />}
+      {section === 'Ideas' && <StaffIdeas onPendingCountChange={setPendingIdeaCount} />}
     </View>
   );
 }
@@ -753,10 +783,13 @@ function useStaffStyles() {
     error: { color: colors.danger, fontSize: 13, lineHeight: 19 },
     notice: { color: colors.brandAccent, fontSize: 13, lineHeight: 19 },
     sectionBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    sectionButtonWrapper: { position: 'relative' },
     sectionButton: { backgroundColor: colors.subtleButton, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 9 },
     sectionButtonActive: { backgroundColor: colors.brand },
     sectionButtonText: { color: colors.subtleButtonText, fontWeight: '600' },
     sectionButtonTextActive: { color: colors.brandText },
+    reviewBadge: { alignItems: 'center', backgroundColor: colors.danger, borderColor: colors.surface, borderRadius: 10, borderWidth: 2, justifyContent: 'center', minHeight: 20, minWidth: 20, paddingHorizontal: 4, position: 'absolute', right: -7, top: -8, zIndex: 1 },
+    reviewBadgeText: { color: colors.brandText, fontSize: 11, fontWeight: '800', textAlign: 'center' },
     panel: { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: 16, borderWidth: 1, gap: 12, padding: 16 },
     card: { backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: 12, borderWidth: 1, gap: 8, padding: 12 },
     qrCard: { alignItems: 'center', backgroundColor: colors.surfaceAlt, borderColor: colors.border, borderRadius: 14, borderWidth: 1, gap: 10, padding: 16 },

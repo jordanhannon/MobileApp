@@ -1205,11 +1205,8 @@ export class PostgresStore implements Store {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const idea = await client.query<QueryResultRow & {
-        status: EventIdeaStatus;
-        submitter_user_id: string;
-      }>(
-        'SELECT status, submitter_user_id FROM event_ideas WHERE id = $1 FOR UPDATE',
+      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
+        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
         [ideaId],
       );
       if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');
@@ -1274,8 +1271,11 @@ export class PostgresStore implements Store {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const idea = await client.query<QueryResultRow & { status: EventIdeaStatus }>(
-        'SELECT status FROM event_ideas WHERE id = $1 FOR UPDATE',
+      const idea = await client.query<QueryResultRow & {
+        status: EventIdeaStatus;
+        submitter_user_id: string;
+      }>(
+        'SELECT status, submitter_user_id FROM event_ideas WHERE id = $1 FOR UPDATE',
         [ideaId],
       );
       if (!idea.rows[0]) throw new StoreError('event_idea_not_found', 'Event idea not found.');

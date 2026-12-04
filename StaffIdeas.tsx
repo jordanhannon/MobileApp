@@ -60,7 +60,11 @@ function statusLabel(status: StaffEventIdea['status']): string {
   return 'Rejected';
 }
 
-export default function StaffIdeas() {
+export default function StaffIdeas({
+  onPendingCountChange,
+}: {
+  onPendingCountChange: (count: number) => void;
+}) {
   const styles = useStaffIdeaStyles();
   const [ideas, setIdeas] = useState<StaffEventIdea[]>([]);
   const [loading, setLoading] = useState(true);
@@ -71,14 +75,19 @@ export default function StaffIdeas() {
   useEffect(() => {
     let active = true;
     fetchStaffEventIdeas()
-      .then(result => { if (active) setIdeas(result); })
+      .then(result => {
+        if (active) {
+          setIdeas(result);
+          onPendingCountChange(result.filter(idea => idea.status === 'pending').length);
+        }
+      })
       .catch(caught => {
         console.error('Unable to load event idea submissions.', caught);
         if (active) setError(caught instanceof ApiError ? caught.message : 'We could not load event ideas.');
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [onPendingCountChange]);
 
   async function runAction(idea: StaffEventIdea, action: 'publish' | 'reject' | 'close') {
     if (pendingIdeaId) return;
@@ -89,7 +98,9 @@ export default function StaffIdeas() {
       if (action === 'publish') await publishEventIdea(idea.id);
       else if (action === 'reject') await rejectEventIdea(idea.id);
       else await closeEventIdeaVoting(idea.id);
-      setIdeas(await fetchStaffEventIdeas());
+      const refreshedIdeas = await fetchStaffEventIdeas();
+      setIdeas(refreshedIdeas);
+      onPendingCountChange(refreshedIdeas.filter(item => item.status === 'pending').length);
       setNotice(action === 'publish' ? 'Idea published to the voting board.'
         : action === 'reject' ? 'Idea rejected.'
           : 'Voting closed. The final vote count remains visible.');
